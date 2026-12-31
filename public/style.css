@@ -69,6 +69,8 @@ a.btn { display: inline-flex; align-items: center; color: inherit; text-decorati
 .meal .grip { position: absolute; top: 0; right: 0; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .meal[data-plan] { cursor: grab; }
 .whole { margin-top: 6px; }
+.whole > .soft { flex-basis: 100%; }
+.pick .num { white-space: nowrap; }
 .slot.over { outline: 3px solid var(--p1-fill); outline-offset: 4px; border-radius: var(--r); }
 .lifted { opacity: .35; }
 .ghost { position: fixed; z-index: 30; pointer-events: none; box-shadow: 0 12px 32px #0005; rotate: 1.5deg; margin: 0 !important; }

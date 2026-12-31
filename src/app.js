@@ -8,7 +8,7 @@ import { hash, hasAvoided, suggest } from './ideas.js';
 import { STARTERS } from './starters.js';
 
 export const SLOTS = ['breakfast', 'lunch', 'dinner', 'snack'];
-const KINDS = ['ate', 'skipped', 'out'];
+const KINDS = ['ate', 'skipped', 'out'], AWAY = { skipped: 'Skipped', own: 'Fend for myself', out: 'Ate out' };
 const PLANS = ['out', 'away', 'other'];
 const PLACES = ['fridge', 'freezer', 'pantry'];
 
@@ -103,8 +103,11 @@ export async function createApp({ db, config, auth, limiter, photos, fetchPage, 
     const missing = new Map();
     for (const e of await db.all("SELECT plan_id, user FROM eaten WHERE kind <> 'ate' AND plan_id IS NOT NULL")) missing.set(e.plan_id, [...missing.get(e.plan_id) ?? [], e.user]);
     const dates = meals.map((m) => m.date).sort(), plans = await busy(dates[0], dates.at(-1));
+    // Someone who is missing the whole meal misses each dish, unless they marked that dish as eaten.
+    const whole = await db.all("SELECT date, slot, user FROM eaten WHERE kind <> 'ate' AND plan_id IS NULL AND date BETWEEN ? AND ?", dates[0], dates.at(-1));
+    const ate = new Set((await db.all("SELECT plan_id, user FROM eaten WHERE kind = 'ate' AND plan_id IS NOT NULL")).map((e) => `${e.plan_id} ${e.user}`));
     return meals.filter((m) => {
-      const out = new Set([...missing.get(m.id) ?? [], ...plans.filter((b) => b.first <= m.date && b.last >= m.date && b.slots.includes(m.slot)).flatMap((b) => b.who)]);
+      const out = new Set([...missing.get(m.id) ?? [], ...whole.filter((e) => e.date === m.date && e.slot === m.slot && !ate.has(`${m.id} ${e.user}`)).map((e) => e.user), ...plans.filter((b) => b.first <= m.date && b.last >= m.date && b.slots.includes(m.slot)).flatMap((b) => b.who)]);
       return users.some((u) => !out.has(u.id));
     });
   }
@@ -138,7 +141,7 @@ export async function createApp({ db, config, auth, limiter, photos, fetchPage, 
     const plan = (await planned(start, end)).map((p) => ({ ...p, ingredients: checks.get(p.id) ?? null }));
     // What each person ate is only shown to the household.
     const eaten = user ? (await db.all('SELECT * FROM eaten WHERE date BETWEEN ? AND ? ORDER BY id', start, end))
-      .map((e) => ({ id: e.id, user: e.user, date: e.date, slot: e.slot, planId: e.plan_id, title: e.title, servings: e.servings, kind: e.kind, nutrition: JSON.parse(e.nutrition ?? 'null') })) : [];
+      .map((e) => ({ id: e.id, user: e.user, date: e.date, slot: e.slot, planId: e.plan_id, title: e.title, servings: e.servings, kind: e.kind, food: e.food, nutrition: JSON.parse(e.nutrition ?? 'null') })) : [];
     return { start, plan, eaten, busy: user ? await busy(start, end) : [] };
   }
 
@@ -274,10 +277,37 @@ export async function createApp({ db, config, auth, limiter, photos, fetchPage, 
     const per = r ? JSON.parse(r.nutrition ?? 'null') : nutritionOf(body.nutrition);
     const total = per && Object.fromEntries(NUTRIENTS.map((n) => [n, Math.round(per[n] * servings)]));
     const title = p?.title ?? text(body.title, 200, 'The meal');
-    if (p) await db.run('DELETE FROM eaten WHERE plan_id = ? AND user = ?', p.id, user); // changing from skipped or out
+    if (p) { // changing from skipped or out
+      await db.run('DELETE FROM eaten WHERE plan_id = ? AND user = ?', p.id, user);
+      await db.run("DELETE FROM eaten WHERE plan_id IS NULL AND kind <> 'ate' AND user = ? AND date = ? AND slot = ?", user, day, slot);
+    }
     const { id } = await db.run('INSERT INTO eaten (user, date, slot, plan_id, title, servings, nutrition, at, recipe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       user, day, slot, p?.id ?? null, title, servings, total && JSON.stringify(total), stamp(), p?.recipe_id ?? null);
     return { id };
+  }
+
+  /** Marks whole meals on one day as skipped, fending for yourself or eating out. Dishes already marked as eaten stay. */
+  async function markAway(body, user) {
+    const day = date(body.date), kind = oneOf(body.kind, Object.keys(AWAY), 'That'), slots = SLOTS.filter((s) => body.slots?.includes?.(s));
+    need(slots.length, 'Pick at least one meal.');
+    const skipped = kind === 'skipped', nutrition = skipped ? null : nutritionOf(body.nutrition), food = skipped ? '' : text(body.food, 300, 'What you ate', false);
+    need(slots.length === 1 || (!food && !nutrition), 'Add what you ate one meal at a time.');
+    const title = kind === 'out' && text(body.title, 200, 'The place', false) || AWAY[kind];
+    for (const slot of slots) {
+      await db.run("DELETE FROM eaten WHERE user = ? AND date = ? AND slot = ? AND kind <> 'ate'", user, day, slot);
+      const mark = (who, own) => db.run('INSERT INTO eaten (user, date, slot, title, servings, nutrition, at, kind, food) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)',
+        who, day, slot, title, own && nutrition ? JSON.stringify(nutrition) : null, stamp(), kind, (own && food) || null);
+      await mark(user, true);
+      // The other person is filled in only where they haven't said anything themselves.
+      if (body.both) for (const u of users.filter((x) => x.id !== user)) if (!await db.get('SELECT 1 AS x FROM eaten WHERE user = ? AND date = ? AND slot = ?', u.id, day, slot)) await mark(u.id, false);
+    }
+    await note(user, `marked ${slots.join(', ')} on ${day} as ${{ skipped: 'skipped', own: 'fending for themselves', out: 'eating out' }[kind]}${body.both ? ' for both of you' : ''}`);
+  }
+
+  /** When a dish leaves its slot, skipping or eating out was about the old time, so it stays there. Skipping one dish of several goes with the dish. */
+  async function leaveMarks(p) {
+    if (await db.get('SELECT 1 AS x FROM plan WHERE id <> ? AND date = ? AND slot = ?', p.id, p.date, p.slot)) await db.run("DELETE FROM eaten WHERE plan_id = ? AND kind = 'skipped'", p.id);
+    await db.run("UPDATE eaten SET plan_id = NULL, recipe_id = NULL WHERE plan_id = ? AND kind <> 'ate'", p.id);
   }
 
   // Anyone may read. Every route marked `edit` needs a signed-in person.
@@ -373,14 +403,15 @@ export async function createApp({ db, config, auth, limiter, photos, fetchPage, 
       const day = body.date === undefined ? p.date : date(body.date), slot = body.slot === undefined ? p.slot : oneOf(body.slot, SLOTS, 'That meal');
       await db.run('UPDATE plan SET servings = ?, date = ?, slot = ? WHERE id = ?', body.servings === undefined ? p.servings : number(body.servings, 0, 50, 'Servings'), day, slot, p.id);
       if (day === p.date && slot === p.slot) return;
-      // "Ate" goes with the meal. Skipping or eating out was about the old time, so it stays there.
+      // "Ate" goes with the meal.
       await db.run("UPDATE eaten SET date = ?, slot = ? WHERE plan_id = ? AND kind = 'ate'", day, slot, p.id);
-      await db.run("UPDATE eaten SET plan_id = NULL, recipe_id = NULL WHERE plan_id = ? AND kind <> 'ate'", p.id);
+      await leaveMarks(p);
       await note(user, `moved ${p.title} to ${slot} on ${day}`);
     }],
     ['edit DELETE', '/api/plan/:id', async ({ id, user }) => {
       const p = await db.get('SELECT * FROM plan WHERE id = ?', Number(id));
       if (!p) return;
+      await leaveMarks(p);
       await db.run('DELETE FROM plan WHERE id = ?', p.id);
       await note(user, `took ${p.title} off ${p.date}`);
     }],
@@ -405,6 +436,7 @@ export async function createApp({ db, config, auth, limiter, photos, fetchPage, 
       need(Array.isArray(body.planIds) && body.planIds.length <= 20, 'That meal should be a list.');
       for (const planId of body.planIds) await recordMeal({ planId, kind: oneOf(body.kind, ['ate', 'skipped'], 'That') }, user);
     }],
+    ['edit POST', '/api/eaten/away', ({ body, user }) => markAway(body, user)],
     ['edit POST', '/api/eaten', ({ body, user }) => recordMeal(body, user)],
     ['edit DELETE', '/api/eaten/:id', async ({ id, user }) => {
       const { changes } = await db.run('DELETE FROM eaten WHERE id = ? AND user = ?', Number(id), user);

@@ -14,7 +14,7 @@ CREATE INDEX IF NOT EXISTS plan_date ON plan(date);
 CREATE TABLE IF NOT EXISTS eaten (
   id INTEGER PRIMARY KEY, user TEXT NOT NULL, date TEXT NOT NULL, slot TEXT NOT NULL, plan_id INTEGER,
   title TEXT NOT NULL, servings REAL NOT NULL, nutrition TEXT, at TEXT NOT NULL,
-  kind TEXT NOT NULL DEFAULT 'ate', recipe_id INTEGER);
+  kind TEXT NOT NULL DEFAULT 'ate', recipe_id INTEGER, food TEXT);
 CREATE INDEX IF NOT EXISTS eaten_user_date ON eaten(user, date);
 CREATE TABLE IF NOT EXISTS pantry (
   key TEXT PRIMARY KEY, name TEXT NOT NULL, place TEXT NOT NULL, amount TEXT NOT NULL DEFAULT '', low INTEGER NOT NULL DEFAULT 0,

@@ -190,20 +190,30 @@ async function drawWeek() {
     p.servings === 0 && h('div', { class: 'small soft' }, 'Leftovers, nothing to buy'),
     p.ingredients?.length > 0 && stockButton(p),
     state.user && h('div', { class: 'foot' }, state.users.map((u, i) => {
-      const row = eaten.find((e) => e.planId === p.id && e.user === u.id), mine = u.id === state.user.id;
-      if (row) return h('button', { class: `who p${i + 1} ${row.kind === 'ate' ? 'on' : 'off'}`, disabled: !mine, title: mine ? 'Undo' : `Only ${u.name} can change this`, onclick: () => edit(() => api('DELETE', `eaten/${row.id}`)) }, said(u, row));
+      const row = eaten.find((e) => e.planId === p.id && e.user === u.id) ?? wholeMeal(u.id, p.date, p.slot), mine = u.id === state.user.id;
+      const details = row && (row.kind === 'own' || row.kind === 'out');
+      if (row) return h('button', { class: `who p${i + 1} ${row.kind === 'ate' ? 'on' : 'off'}`, disabled: !mine, title: mine ? (details ? 'Change' : 'Undo') : `Only ${u.name} can change this`, onclick: () => (details ? markAway(row.kind, { date: p.date, slot: p.slot, row }) : edit(() => api('DELETE', `eaten/${row.id}`))) }, said(u, row));
       return mine && [
         h('button', { class: `who p${i + 1}`, 'aria-label': `I ate ${p.title}`, onclick: () => edit(() => api('POST', 'eaten', { planId: p.id })) }, 'Ate'),
-        h('button', { class: 'who', 'aria-label': `I skipped ${p.title}`, onclick: () => edit(() => api('POST', 'eaten', { planId: p.id, kind: 'skipped' })) }, p.date > today ? 'Skipping' : 'Skipped'),
-        h('button', { class: 'who', 'aria-label': `Ate out instead of ${p.title}`, onclick: () => ateOut({ planId: p.id }) }, 'Ate out')];
+        h('button', { class: 'who', 'aria-label': `Skip ${p.title}`, onclick: () => edit(() => api('POST', 'eaten', { planId: p.id, kind: 'skipped' })) }, 'Skip'),
+        // With several dishes, these are offered once for the whole meal.
+        plan.filter((x) => x.date === p.date && x.slot === p.slot).length === 1 && awayChips(p.date, p.slot)];
     }),
     h('button', { class: 'icon x', 'aria-label': `Servings and options for ${p.title}`, onclick: () => planOptions(p) }, '⋯')));
 
-  const said = (u, e) => (e.kind === 'skipped' ? `${u.name} skipped` : e.kind === 'out' ? `${u.name} ate out${e.title === 'Ate out' ? '' : `: ${e.title}`}` : `✓ ${u.name} ate`);
-  const extra = (e) => h('div', { class: 'meal' }, h('div', { class: 'title' }, e.kind === 'skipped' ? 'Skipped' : e.kind === 'out' && e.title !== 'Ate out' ? `Ate out: ${e.title}` : e.title), h('div', { class: 'foot small' },
-    h('span', { class: `stem p${who({ id: e.user })}` }, `${state.users.find((u) => u.id === e.user)?.name ?? ''}${e.nutrition ? `, ${e.nutrition.kcal} kcal` : ''}`),
-    e.user === state.user?.id && h('button', { class: 'icon x', 'aria-label': `Remove ${e.title}`, onclick: () => edit(() => api('DELETE', `eaten/${e.id}`)) }, '✕')));
+  const did = (e) => ({ ate: ['ate', 'ate'], skipped: ['skipped', 'skipping'], own: ['fended', 'fending'], out: ['ate out', 'eating out'] }[e.kind][e.date > today ? 1 : 0]);
+  const said = (u, e) => { const more = e.kind === 'ate' ? '' : awayDetails(e); return `${e.kind === 'ate' ? '✓ ' : ''}${u.name} ${did(e)}${more ? `: ${more}` : ''}`; };
+  const awayChips = (d, slot) => [['own', 'Fend', 'Fend for myself'], ['out', 'Out', 'Eat out']].map(([kind, label, long]) => h('button', { class: 'who', title: long, 'aria-label': `${long} for ${slotName(slot)} on ${show(d, { weekday: 'long' })}`, onclick: () => markAway(kind, { date: d, slot }) }, label));
+  const extra = (e) => {
+    const mine = e.user === state.user?.id, name = state.users.find((u) => u.id === e.user)?.name ?? '';
+    const title = e.kind === 'ate' ? e.title : { skipped: 'Skipped', own: 'Fend for myself', out: 'Eating out' }[e.kind] + (awayDetails(e) ? `: ${awayDetails(e)}` : '');
+    return h('div', { class: 'meal' }, mine && (e.kind === 'own' || e.kind === 'out') ? h('button', { class: 'title', title: 'Change', onclick: () => markAway(e.kind, { date: e.date, slot: e.slot, row: e }) }, title) : h('div', { class: 'title' }, title), h('div', { class: 'foot small' },
+      h('span', { class: `stem p${who({ id: e.user })}` }, `${name}${e.nutrition ? `, ${e.nutrition.kcal} kcal` : ''}`),
+      mine && h('button', { class: 'icon x', 'aria-label': `Remove ${title}`, onclick: () => edit(() => api('DELETE', `eaten/${e.id}`)) }, '✕')));
+  };
   const loose = (d, slot) => eaten.filter((e) => e.date === d && e.slot === slot && !plan.some((p) => p.id === e.planId));
+  // Missing a whole meal shows on its dishes. With nothing planned it gets a card of its own.
+  const wholeMeal = (user, d, slot) => loose(d, slot).find((e) => e.user === user && e.kind !== 'ate');
 
   const averages = state.users.map((u) => {
     const each = days.map((d) => total(u, eaten.filter((e) => e.date === d))).filter(Boolean);
@@ -219,16 +229,16 @@ async function drawWeek() {
     h('div', {}, days.map((d) => h('div', { id: `day-${d}`, class: `day ${d === today ? 'today' : ''}` },
       h('button', { class: 'date', 'aria-label': `Add a meal or plans on ${show(d, { weekday: 'long', month: 'long', day: 'numeric' })}`, onclick: () => openDay(d) }, h('b', {}, show(d, { weekday: 'long' })), h('span', { class: 'soft num' }, show(d, { month: 'short', day: 'numeric' })), h('span', { class: 'plus', 'aria-hidden': 'true' }, '+')),
       h('div', { class: 'slots' }, SLOTS.map(([slot, label]) => {
-        const planned = plan.filter((p) => p.date === d && p.slot === slot), others = loose(d, slot), away = busy.filter((b) => b.first <= d && b.last >= d && b.slots.includes(slot));
-        const mine = state.user && planned.length > 1 && !planned.some((p) => eaten.some((e) => e.planId === p.id && e.user === state.user.id));
-        const all = (kind) => () => edit(() => api('POST', 'eaten/all', { planIds: planned.map((p) => p.id), kind }));
+        const planned = plan.filter((p) => p.date === d && p.slot === slot), others = loose(d, slot).filter((e) => e.kind === 'ate' || !planned.length), away = busy.filter((b) => b.first <= d && b.last >= d && b.slots.includes(slot));
+        const mine = state.user && planned.length > 1 && !wholeMeal(state.user.id, d, slot) && !planned.some((p) => eaten.some((e) => e.planId === p.id && e.user === state.user.id));
         if (slot === 'snack' && !planned.length && !others.length && !(away.length && away.some((b) => b.slots.length === 1))) return null;
         return h('div', { class: 'slot', 'data-date': d, 'data-slot': slot }, h('div', { class: 'label' }, label), away.map(busyCard), planned.map(mealCard), others.map(extra),
-          mine && h('div', { class: 'row whole' }, h('span', { class: 'small soft' }, `All of ${label.toLowerCase()}:`), h('button', { class: 'who', onclick: all('ate') }, 'I ate it'), h('button', { class: 'who', onclick: all('skipped') }, d > today ? 'I’m skipping it' : 'I skipped it')),
+          mine && h('div', { class: 'row whole' }, h('span', { class: 'small soft' }, `All of ${label.toLowerCase()}:`), h('button', { class: 'who', onclick: () => edit(() => api('POST', 'eaten/all', { planIds: planned.map((p) => p.id), kind: 'ate' })) }, 'Ate'), h('button', { class: 'who', onclick: () => edit(() => api('POST', 'eaten/away', { date: d, slots: [slot], kind: 'skipped' })) }, 'Skip'), awayChips(d, slot)),
           !planned.length && !others.length && (state.user ? h('button', { class: 'add', 'aria-label': `Add ${label.toLowerCase()} on ${show(d, { weekday: 'long' })}`, onclick: () => pickMeal(d, slot) }, '+ Add') : h('span', { class: 'soft small' }, 'Open')));
       })),
       state.user && h('div', { class: 'totals' }, state.users.map((u) => { const t = total(u, eaten.filter((e) => e.date === d)); return t && h('span', { class: `stem p${who(u)} num` }, line(t)); }),
-        h('button', { class: 'btn quiet small', onclick: () => pickMeal(d, 'dinner') }, 'Add another meal or snack'))))),
+        h('button', { class: 'btn quiet small', onclick: () => pickMeal(d, 'dinner') }, 'Add another meal or snack'),
+        h('button', { class: 'btn quiet small', 'aria-label': `Skip, fend or eat out on ${show(d, { weekday: 'long' })}`, onclick: () => openDay(d) }, 'Skip, fend or eat out'))))),
     state.user && h('details', { ontoggle: async (e) => {
       if (!e.target.open || e.target.children.length > 1) return;
       const { activity } = await api('GET', 'activity');
@@ -330,14 +340,17 @@ function editBusy(b) {
 /** Everything on one date, with ways to add to it. */
 async function openDay(d) {
   if (!state.user) return signIn();
-  let found;
-  try { found = await api('GET', `calendar?from=${d}&to=${d}`); } catch (e) { return toast(e.message); }
+  let found, eaten;
+  try { [found, { eaten }] = await Promise.all([api('GET', `calendar?from=${d}&to=${d}`), api('GET', `week?start=${monday(day(d))}`)]); } catch (e) { return toast(e.message); }
+  const own = eaten.filter((e) => e.date === d && e.user === state.user.id);
   const { plan } = found, busy = found.busy.filter((b) => b.first <= d);
   const open = [MEALS[2], MEALS[1], MEALS[0]].find(([s]) => !plan.some((p) => p.slot === s) && !busy.some((b) => b.slots.includes(s)))?.[0] ?? 'snack';
   sheet(show(d, { weekday: 'long', month: 'long', day: 'numeric' }), (close) => [
     busy.map(busyCard).map((c) => { c.addEventListener('click', close); return c; }),
     plan.length > 0 && h('ul', { class: 'list' }, SLOTS.flatMap(([slot, label]) => plan.filter((p) => p.slot === slot).map((p) => h('li', {}, h('span', { class: 'what' }, h('span', { class: 'txt' }, p.title, h('small', {}, label))), h('button', { class: 'btn quiet small', 'aria-label': `Move ${p.title}`, onclick: () => { close(); moveMeal(p); } }, 'Move'))))),
     !plan.length && !busy.length && h('p', { class: 'soft' }, 'Nothing planned yet.'),
+    h('div', {}, h('h3', {}, 'Not eating what’s planned?'), h('p', { class: 'small soft' }, 'Mark the whole day, or just some meals.')),
+    h('div', { class: 'row' }, AWAY.map(([kind, label]) => btn(label, () => { close(); markAway(kind, { date: d, own }); }))),
     h('div', { class: 'row' }, btn('Add a meal', () => { close(); pickMeal(d, open); }, 'main'), btn('Add other plans', () => { close(); editBusy({ first: d }); }),
       current() === 'calendar' && btn('Open this week', () => { close(); state.start = monday(day(d)); location.hash = 'week'; }, 'quiet'))]);
 }
@@ -439,16 +452,34 @@ function ingredientCheck(p, added) {
   });
 }
 
-function ateOut(meal) {
-  sheet('Ate out', (close) => {
-    const other = state.users.find((u) => u.id !== state.user.id);
-    const title = h('input', { placeholder: 'Thai place, pizza…', maxlength: 200 }), both = h('input', { type: 'checkbox' });
-    const kcal = h('input', { type: 'number', min: 0, max: 10000, inputmode: 'numeric' }), protein = h('input', { type: 'number', min: 0, max: 1000, inputmode: 'numeric' });
+// Skipping, fending for yourself and eating out
+const AWAY = [['skipped', 'Skip'], ['own', 'Fend for myself'], ['out', 'Eat out']];
+const awayDetails = (e) => [e.kind === 'out' && e.title !== 'Ate out' && e.title, e.food].filter(Boolean).join(', ');
+
+/** For one meal (`slot`), or for a day where the meals are ticked. `row` is an earlier answer to change. */
+function markAway(kind, { date, slot, row, own = [] }) {
+  const when = show(date, { weekday: 'long' });
+  sheet(`${AWAY.find(([k]) => k === kind)[1]}, ${slot ? `${when} ${slotName(slot)}` : when}`, (close) => {
+    const other = state.users.find((u) => u.id !== state.user.id), both = h('input', { type: 'checkbox' });
+    const place = h('input', { placeholder: 'Thai place, friend’s house…', maxlength: 200, value: row && row.title !== 'Ate out' ? row.title : '' });
+    const food = h('input', { placeholder: 'Pad see ew, leftovers…', maxlength: 300, value: row?.food ?? '' });
+    const amount = (n, max) => h('input', { type: 'number', min: 0, max, inputmode: 'numeric', value: row?.nutrition?.[n] || '' }), kcal = amount('kcal', 10000), protein = amount('protein', 1000);
+    // Start with breakfast, lunch and dinner, minus anything already answered.
+    const ticks = SLOTS.map(([v, l]) => [v, l, h('input', { type: 'checkbox', checked: v !== 'snack' && !own.some((e) => e.slot === v), onchange: () => fit() })]);
+    const chosen = () => (slot ? [slot] : ticks.filter(([, , c]) => c.checked).map(([v]) => v));
+    const eaten = h('div', { class: 'sheet-form' }, field('What you ate', food, 'optional, add it any time'), h('div', { class: 'grid2' }, field('Calories', kcal, 'if known'), field('Protein (g)', protein, 'if known')));
+    const later = h('p', { class: 'small soft' }, 'To add what you ate, save this, then tap each meal on the week.');
+    const fit = () => { eaten.hidden = kind === 'skipped' || chosen().length > 1; later.hidden = kind === 'skipped' || !eaten.hidden; };
+    fit();
     return form(async () => {
-      await api('POST', 'eaten', { ...meal, kind: 'out', title: title.value, both: both.checked, nutrition: kcal.value || protein.value ? { kcal: kcal.value || 0, protein: protein.value || 0 } : null });
-      close(); await draw(true);
-    }, field('Where or what', title, 'optional'), other && h('div', { class: 'chips' }, h('label', {}, both, `${other.name} too`)),
-    h('div', { class: 'grid2' }, field('Your calories', kcal, 'if known'), field('Your protein (g)', protein, 'if known')), h('button', { type: 'submit', class: 'btn main' }, 'Save'));
+      const own = !eaten.hidden;
+      await api('POST', 'eaten/away', { date, slots: chosen(), kind, both: both.checked, title: kind === 'out' ? place.value : '', food: own ? food.value : '',
+        nutrition: own && (kcal.value || protein.value) ? { ...row?.nutrition, kcal: kcal.value || 0, protein: protein.value || 0 } : null });
+      close(); toast('Saved'); await draw(true);
+    }, !slot && h('div', { class: 'chips' }, ticks.map(([, l, c]) => h('label', {}, c, l))),
+    kind === 'out' && field('Where', place, 'optional'), eaten, later,
+    other && !row && h('div', { class: 'chips' }, h('label', {}, both, `${other.name} too`)),
+    h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn main' }, 'Save'), row && btn('Undo', () => { close(); edit(() => api('DELETE', `eaten/${row.id}`)); }, 'bad')));
   });
 }
 
@@ -493,9 +524,10 @@ function pickMeal(date, slot, fixed) {
     const title = h('input', { placeholder: 'Leftovers, sandwiches…', required: true, maxlength: 200 });
     const kcal = h('input', { type: 'number', min: 0, max: 10000, inputmode: 'numeric' }), protein = h('input', { type: 'number', min: 0, max: 1000, inputmode: 'numeric' });
     const ate = h('input', { type: 'checkbox' });
-    const notHome = h('div', { class: 'row' }, btn('I’m skipping this meal', async () => {
-      try { await api('POST', 'eaten', { date: when.value, slot: meal.value, kind: 'skipped' }); close(); await draw(true); } catch (e) { toast(e.message); }
-    }), btn('Ate out', () => { close(); ateOut({ date: when.value, slot: meal.value }); }));
+    const notHome = h('div', { class: 'row' }, AWAY.map(([kind, label]) => btn(label, async () => {
+      if (kind !== 'skipped') { close(); return markAway(kind, { date: when.value, slot: meal.value }); }
+      try { await api('POST', 'eaten/away', { date: when.value, slots: [meal.value], kind }); close(); await draw(true); } catch (e) { toast(e.message); }
+    })));
     return [top, notHome, search, found, h('details', {}, h('summary', {}, 'Something without a recipe'), form(async () => {
       if (!ate.checked) return plan({ title: title.value });
       await api('POST', 'eaten', { date: when.value, slot: meal.value, title: title.value, nutrition: kcal.value || protein.value ? { kcal: kcal.value || 0, protein: protein.value || 0 } : null });

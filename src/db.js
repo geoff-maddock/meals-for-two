@@ -12,6 +12,7 @@ export function openDb(path) {
       UPDATE eaten SET recipe_id = (SELECT recipe_id FROM plan WHERE plan.id = eaten.plan_id); COMMIT;`);
   }
   if (!db.prepare('PRAGMA table_info(recipes)').all().some((c) => c.name === 'photo')) db.exec('ALTER TABLE recipes ADD COLUMN photo TEXT');
+  if (!db.prepare('PRAGMA table_info(eaten)').all().some((c) => c.name === 'food')) db.exec('ALTER TABLE eaten ADD COLUMN food TEXT');
   return {
     all: async (sql, ...args) => db.prepare(sql).all(...args),
     get: async (sql, ...args) => db.prepare(sql).get(...args) ?? null,

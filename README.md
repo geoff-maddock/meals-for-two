@@ -6,7 +6,7 @@ This is a private household app, not a service for the general public. There are
 
 A small shared meal planner for a two-person household. Plan the week, record what each of you ate, keep a pantry, and get a shopping list that leaves out what you already have.
 
-- **Week**: breakfast, lunch and dinner for each day. Each person marks what they ate, skipped or swapped for eating out, and sees their own nutrition totals. Drag a meal by its handle, or tap the handle, to move it to another day or slot. Every planned recipe shows which ingredients you have, bought or still need.
+- **Week**: breakfast, lunch and dinner for each day. Each person marks what they ate, or that they're skipping, fending for themselves or eating out, for one meal or a whole day. They can add what they ate instead, and see their own nutrition totals. Drag a meal by its handle, or tap the handle, to move it to another day or slot. Every planned recipe shows which ingredients you have, bought or still need.
 - **Calendar**: look ahead by month and block in reservations, trips and other plans, for one or both of you. Tap any date to add to it.
 - **Nutrition**: each person's daily average for the week against their own goals, and what to add when protein, fiber, fruit and vegetables or fish run low. General guidance, not medical advice.
 - **Ideas**: nine suggestions a week, scored on what you've both hearted, what's in the pantry, variety, and what you haven't had lately. Each one says why it was picked. Paste recipe links there to add your own ideas.
