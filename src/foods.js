@@ -178,7 +178,8 @@ cinnamon;ground cinnamon,cinnamon stick;spices;247,4,81,1.2,53;125;3;
 ground coriander;coriander seed;spices;298,12,55,18,42;80;;
 curry powder;garam masala;spices;325,14,56,14,53;100;;
 chili powder;chilli powder;spices;282,13,50,14,35;128;;
-oregano;dried oregano,dried thyme,italian seasoning,dried herb,za'atar,herbes de provence;spices;265,9,69,4.3,42;48;;
+oregano;dried oregano,dried thyme,italian seasoning,dried herb,herbes de provence;spices;265,9,69,4.3,42;48;;
+za'atar;zaatar;spices;300,11,45,12,25;100;;
 fennel seed;caraway,caraway seed,mustard seed,nigella seed;spices;345,16,52,15,40;95;;
 bay leaf;;spices;0,0,0,0,0;;0.3;leaf=0.3
 vanilla;vanilla extract;spices;288,0,13,0,0;208;;
