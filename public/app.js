@@ -20,6 +20,10 @@ function h(tag, props = {}, ...children) {
   return el;
 }
 
+// Android offers to add the site itself. Keep the offer for our own button. iPhones have no such offer.
+let offer = null;
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); offer = e; });
+
 // The GitHub Pages version has no server, so the same app runs in the browser instead.
 const hosted = 'hosted' in document.documentElement.dataset ? await import('./src/hosted.js').then((m) => m.start()) : null;
 
@@ -27,7 +31,10 @@ async function api(method, path, body) {
   if (hosted) {
     const { status, data } = await hosted.request(method, `/api/${path}`, body);
     if (status === 401 && state.user && path !== 'login') { state.user = null; drawTop(); }
-    if (status >= 400) throw new Error(data.error ?? 'Something went wrong. Try again.');
+    if (status >= 400) {
+      if (data.error?.includes('Reload this page')) askToReload();
+      throw new Error(data.error ?? 'Something went wrong. Try again.');
+    }
     return data;
   }
   let res;
@@ -38,6 +45,13 @@ async function api(method, path, body) {
   if (res.status === 401 && state.user && path !== 'login') { state.user = null; drawTop(); }
   if (!res.ok) throw new Error(data.error ?? 'Something went wrong. Try again.');
   return data;
+}
+
+// Opened from a home screen icon, there's no browser bar to reload with.
+function askToReload() {
+  if (document.querySelector('.reload')) return;
+  document.querySelector('dialog[open]')?.close();
+  sheet('The app has been updated', () => h('div', { class: 'reload sheet-form' }, h('p', {}, 'Reload to get the new version. Your saved meals are safe.'), btn('Reload', () => location.reload(), 'main')));
 }
 
 let toastTimer;
@@ -173,6 +187,27 @@ function hearts(r) {
   });
 }
 
+// A home screen icon
+const fromIcon = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const onAndroid = /Android/.test(navigator.userAgent), onApple = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const hinted = () => { try { return localStorage.getItem('phone-hint') === 'done'; } catch { return true; } };
+const endHint = () => { try { localStorage.setItem('phone-hint', 'done'); } catch { /* private browsing */ } document.querySelector('.phone-hint')?.remove(); };
+
+function addToPhone() {
+  sheet('Add to your phone', (close) => {
+    const steps = (...items) => h('ol', {}, items.map((i) => h('li', {}, i)));
+    const iphone = [steps('Open this page in Safari and tap Share, the square with an arrow. If you don’t see it, tap ⋯ first.', 'Scroll down and tap Add to Home Screen.', 'Tap Add.'),
+      h('p', { class: 'small soft' }, 'You may need to sign in once more the first time you open it from the icon. If you see “Open as Web App”, leave it on for a full screen, or turn it off to open in Safari.')];
+    const android = [steps('Open this page in Chrome and tap ⋮ at the top right.', 'Tap Add to Home screen.', 'Tap Install or Create shortcut. Either one gives you the icon.')];
+    const part = (title, body, open) => h('details', { open }, h('summary', {}, title), body);
+    const now = offer && btn('Add it now', async () => { const mine = offer; offer = null; close(); await mine.prompt(); if ((await mine.userChoice).outcome === 'accepted') endHint(); }, 'main');
+    return [h('p', {}, 'This puts an icon on your home screen that opens Meals for Two. There’s nothing to download from an app store.'), now && h('div', { class: 'row' }, now),
+      part('iPhone or iPad', iphone, !onAndroid), part('Android', android, !onApple)];
+  });
+}
+const phoneHint = () => state.user && !fromIcon && (onAndroid || onApple) && !hinted() && h('div', { class: 'phone-hint' }, h('span', {}, 'Want this on your home screen?'),
+  h('div', { class: 'row' }, btn('Show me how', () => { endHint(); addToPhone(); }), btn('No thanks', endHint, 'quiet')));
+
 // Week
 async function drawWeek() {
   const { plan, eaten, busy } = await api('GET', `week?start=${state.start}`);
@@ -222,6 +257,7 @@ async function drawWeek() {
   }).filter(Boolean);
 
   return [weekHead('The week', h('div', { class: 'also' }, h('a', { class: 'btn', href: '#calendar' }, 'Calendar'), h('a', { class: 'btn', href: '#nutrition' }, 'Nutrition'))),
+    phoneHint(),
     !plan.length && h('div', { class: 'empty' }, h('h2', {}, 'Nothing planned yet'), h('p', {}, 'Start from this week’s ideas, or add meals to the days below.'), h('a', { class: 'btn main', href: '#ideas' }, 'See ideas')),
     averages.length > 0 && h('p', { class: 'totals averages' }, averages.map(([u, t, n, unknown]) => h('span', { class: `stem p${who(u)}` }, `${u.name}, daily average over ${n} day${n > 1 ? 's' : ''}: ${line(t)}${unknown ? ', not counting meals without calories' : ''}`))),
     h('div', { class: 'jump', role: 'group', 'aria-label': 'Jump to a day' }, days.map((d) => h('button', { class: d === today ? 'now' : '', 'aria-label': `Go to ${show(d, { weekday: 'long' })}`, onclick: () => $(`day-${d}`).scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }) },
@@ -243,7 +279,8 @@ async function drawWeek() {
       if (!e.target.open || e.target.children.length > 1) return;
       const { activity } = await api('GET', 'activity');
       e.target.append(activity.length ? h('ul', { class: 'list' }, activity.map((a) => h('li', {}, h('span', { class: 'what' }, h('span', { class: `stem p${who({ id: a.user })}` }), h('span', { class: 'txt' }, `${state.users.find((u) => u.id === a.user)?.name ?? 'Someone'} ${a.text.replace(/\d{4}-\d\d-\d\d/, (s) => show(s, { weekday: 'short', month: 'short', day: 'numeric' }))}`, h('small', {}, new Date(a.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))))))) : h('p', { class: 'soft' }, 'Nothing yet.'));
-    } }, h('summary', {}, 'Recent changes'))];
+    } }, h('summary', {}, 'Recent changes')),
+    !fromIcon && btn('Add to your phone', addToPhone, 'quiet')];
 }
 
 // Moving meals. The handle works with a finger or a mouse, and with a mouse the whole card can be dragged.
