@@ -14,7 +14,7 @@ A small shared meal planner for a two-person household. Plan the week, record wh
 - **Shopping**: ingredients added up across the week and sorted by aisle. Ticked items move to the pantry when you're done.
 - **Pantry**: what's in the fridge, freezer and cupboards, and what's running low.
 
-It's built for phones first. To open it like an app, use your browser's "Add to Home Screen".
+It's built for phones first. To put an icon on your home screen, tap "Add to your phone" at the bottom of the week for the steps on iPhone and Android.
 
 ## Run it
 

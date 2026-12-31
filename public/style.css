@@ -62,6 +62,7 @@ a.btn { display: inline-flex; align-items: center; color: inherit; text-decorati
 .slots { display: grid; gap: 8px; grid-template-columns: repeat(3, 1fr); }
 .slot:has(.meal) { grid-column: 1 / -1; }
 .averages { margin-bottom: 16px; }
+.phone-hint { background: var(--leaf-soft); border-radius: var(--r); padding: 10px 14px; margin-bottom: 14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; font-weight: 600; }
 .slot > .label { font-size: .8125rem; color: var(--soft); margin-bottom: 3px; }
 .meal { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; display: grid; gap: 8px; }
 .meal + .meal, .busy + .meal, .busy + .add, .busy + .busy { margin-top: 6px; }
