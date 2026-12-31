@@ -1,0 +1,14 @@
+{
+  "name": "meals-for-two",
+  "version": "0.1.0",
+  "description": "A small shared meal planner for a two-person household",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "setup": "node scripts/setup.js",
+    "start": "node src/server.js",
+    "test": "node --test 'tests/*.test.js'"
+  }
+}
