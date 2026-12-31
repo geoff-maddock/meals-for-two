@@ -8,6 +8,7 @@ import { STARTERS } from './starters.js';
 
 export const SLOTS = ['breakfast', 'lunch', 'dinner', 'snack'];
 const KINDS = ['ate', 'skipped', 'out'];
+const PLANS = ['out', 'away', 'other'];
 const PLACES = ['fridge', 'freezer', 'pantry'];
 
 class Problem extends Error { constructor(status, message) { super(message); this.status = status; } }
@@ -44,7 +45,7 @@ const link = (v) => {
  * On a server, `auth` and `limiter` check passwords and cookies. In the browser version neither is given,
  * and the caller says who is signed in.
  */
-export async function createApp({ db, config, auth, limiter, fetchPage, readRecipe = async (url) => fromHtml(await fetchPage(url), url), now = () => new Date() }) {
+export async function createApp({ db, config, auth, limiter, photos, fetchPage, readRecipe = async (url) => fromHtml(await fetchPage(url), url), now = () => new Date() }) {
   const users = config.users.map(({ id, name }) => ({ id, name }));
   const nameOf = (id) => users.find((u) => u.id === id)?.name ?? null;
   const stamp = () => now().toISOString();
@@ -63,7 +64,7 @@ export async function createApp({ db, config, auth, limiter, fetchPage, readReci
     slots: JSON.parse(row.slots), tags: JSON.parse(row.tags), ingredients: JSON.parse(row.ingredients),
     // Other people's written instructions stay private to the household. The link is public.
     steps: row.source_url && !signedIn ? [] : JSON.parse(row.steps), stepsHidden: Boolean(row.source_url && !signedIn),
-    notes: signedIn ? row.notes : '', nutrition: JSON.parse(row.nutrition ?? 'null'), nutritionFrom: row.nutrition_from,
+    notes: signedIn ? row.notes : '', photo: signedIn ? row.photo ?? null : null, nutrition: JSON.parse(row.nutrition ?? 'null'), nutritionFrom: row.nutrition_from,
     starter: Boolean(row.starter), addedBy: nameOf(row.added_by), ratings: ratings[row.id] ?? {},
     liked: liked[row.id] ?? {}, had: had[row.id] ?? {},
   });
@@ -94,14 +95,37 @@ export async function createApp({ db, config, auth, limiter, fetchPage, readReci
     };
   }
 
-  // A meal everyone skipped or swapped for eating out needs no shopping, and doesn't count as having had it.
-  const STILL_ON = `(SELECT COUNT(DISTINCT e.user) FROM eaten e WHERE e.plan_id = p.id AND e.kind <> 'ate') < ${users.length}`;
+  // Zero servings means leftovers: it counts as a meal, and there's nothing to buy.
+  // A meal everyone skipped, swapped for eating out or has other plans for needs no shopping, and doesn't count as having had it.
+  async function stillOn(meals) {
+    if (!meals.length) return meals;
+    const missing = new Map();
+    for (const e of await db.all("SELECT plan_id, user FROM eaten WHERE kind <> 'ate' AND plan_id IS NOT NULL")) missing.set(e.plan_id, [...missing.get(e.plan_id) ?? [], e.user]);
+    const dates = meals.map((m) => m.date).sort(), plans = await busy(dates[0], dates.at(-1));
+    return meals.filter((m) => {
+      const out = new Set([...missing.get(m.id) ?? [], ...plans.filter((b) => b.first <= m.date && b.last >= m.date && b.slots.includes(m.slot)).flatMap((b) => b.who)]);
+      return users.some((u) => !out.has(u.id));
+    });
+  }
+  const busy = async (from, to) => (await db.all('SELECT * FROM busy WHERE first <= ? AND last >= ? ORDER BY first, id', to, from))
+    .map((b) => ({ id: b.id, first: b.first, last: b.last, slots: JSON.parse(b.slots), who: JSON.parse(b.who), kind: b.kind, title: b.title }));
+  function busyFields(b) {
+    const first = date(b.first), last = date(b.last || b.first), slots = SLOTS.filter((s) => b.slots?.includes?.(s)), who = users.map((u) => u.id).filter((u) => b.who?.includes?.(u));
+    need(last >= first, 'The last day is before the first.');
+    need(last <= addDays(first, 366), 'That’s longer than a year.');
+    need(slots.length, 'Pick at least one meal.');
+    need(who.length, 'Pick who it’s for.');
+    const kind = oneOf(b.kind, PLANS, 'That');
+    return [first, last, JSON.stringify(slots), JSON.stringify(who), kind, text(b.title, 200, 'The name', false) || { out: 'Eating out', away: 'Away', other: 'Other plans' }[kind]];
+  }
+  const planned = async (from, to) => (await db.all('SELECT * FROM plan WHERE date BETWEEN ? AND ? ORDER BY id', from, to))
+    .map((p) => ({ id: p.id, date: p.date, slot: p.slot, recipeId: p.recipe_id, title: p.title, servings: p.servings, addedBy: p.added_by }));
 
   /** For each planned recipe, whether each ingredient is at home, bought or still needed. */
   async function ingredientChecks(start) {
     const status = new Map((await shopping(start)).items.filter((i) => !i.id).map((i) => [i.key, i.status]));
     const checks = new Map();
-    for (const p of await db.all(`SELECT p.id, r.ingredients FROM plan p JOIN recipes r ON r.id = p.recipe_id WHERE p.date BETWEEN ? AND ? AND ${STILL_ON}`, start, addDays(start, 6))) {
+    for (const p of await stillOn(await db.all('SELECT p.id, p.date, p.slot, r.ingredients FROM plan p JOIN recipes r ON r.id = p.recipe_id WHERE p.date BETWEEN ? AND ? AND p.servings > 0', start, addDays(start, 6)))) {
       checks.set(p.id, JSON.parse(p.ingredients).map((line) => ({ line, key: itemKey(parseIngredient(line)) })).filter((i) => status.has(i.key)).map((i) => ({ ...i, status: status.get(i.key) })));
     }
     return checks;
@@ -110,17 +134,16 @@ export async function createApp({ db, config, auth, limiter, fetchPage, readReci
   async function week(start, user) {
     const end = addDays(start, 6);
     const checks = await ingredientChecks(start);
-    const plan = (await db.all('SELECT * FROM plan WHERE date BETWEEN ? AND ? ORDER BY id', start, end))
-      .map((p) => ({ id: p.id, date: p.date, slot: p.slot, recipeId: p.recipe_id, title: p.title, servings: p.servings, addedBy: p.added_by, ingredients: checks.get(p.id) ?? null }));
+    const plan = (await planned(start, end)).map((p) => ({ ...p, ingredients: checks.get(p.id) ?? null }));
     // What each person ate is only shown to the household.
     const eaten = user ? (await db.all('SELECT * FROM eaten WHERE date BETWEEN ? AND ? ORDER BY id', start, end))
       .map((e) => ({ id: e.id, user: e.user, date: e.date, slot: e.slot, planId: e.plan_id, title: e.title, servings: e.servings, kind: e.kind, nutrition: JSON.parse(e.nutrition ?? 'null') })) : [];
-    return { start, plan, eaten };
+    return { start, plan, eaten, busy: user ? await busy(start, end) : [] };
   }
 
   async function shopping(start) {
-    const plan = await db.all(`SELECT p.servings, r.servings AS makes, r.title, r.ingredients FROM plan p JOIN recipes r ON r.id = p.recipe_id
-      WHERE p.date BETWEEN ? AND ? AND ${STILL_ON}`, start, addDays(start, 6));
+    const plan = await stillOn(await db.all(`SELECT p.id, p.date, p.slot, p.servings, r.servings AS makes, r.title, r.ingredients FROM plan p JOIN recipes r ON r.id = p.recipe_id
+      WHERE p.date BETWEEN ? AND ? AND p.servings > 0`, start, addDays(start, 6)));
     const items = combine(plan.flatMap((p) => JSON.parse(p.ingredients).map((line) => ({ line, scale: p.servings / p.makes, recipe: p.title }))));
     const pantry = new Map((await db.all('SELECT * FROM pantry')).map((p) => [p.key, p]));
     const states = new Map((await db.all('SELECT * FROM shop_state WHERE week = ?', start)).map((s) => [s.key, s.state]));
@@ -144,8 +167,8 @@ export async function createApp({ db, config, auth, limiter, fetchPage, readReci
     if (!row || fresh) {
       const round = (row?.round ?? 0) + 1;
       const recent = new Map();
-      for (const p of await db.all(`SELECT p.recipe_id, MAX(p.date) AS last FROM plan p WHERE p.recipe_id IS NOT NULL AND p.date < ? AND ${STILL_ON} GROUP BY p.recipe_id`, start)) {
-        recent.set(p.recipe_id, (Date.parse(start) - Date.parse(p.last)) / 864e5);
+      for (const p of await stillOn(await db.all('SELECT id, date, slot, recipe_id FROM plan WHERE recipe_id IS NOT NULL AND date BETWEEN ? AND ? ORDER BY date', addDays(start, -60), addDays(start, -1)))) {
+        recent.set(p.recipe_id, (Date.parse(start) - Date.parse(p.date)) / 864e5);
       }
       // Meals someone added from a link stay on the list when the rest is shuffled.
       const added = JSON.parse(row?.picks ?? '[]').filter((p) => p.addedBy);
@@ -201,11 +224,51 @@ export async function createApp({ db, config, auth, limiter, fetchPage, readReci
     return start;
   };
 
+  /** Records what one person did about a meal: ate it, skipped it or ate out. */
+  async function recordMeal(body, user) {
+    const p = body.planId ? await db.get('SELECT * FROM plan WHERE id = ?', Number(body.planId)) : null;
+    need(p || !body.planId, 'That meal is no longer on the plan.', 404);
+    const kind = oneOf(body.kind ?? 'ate', KINDS, 'That'), day = p?.date ?? date(body.date), slot = p?.slot ?? oneOf(body.slot, SLOTS, 'That meal');
+    if (kind !== 'ate') {
+      const own = kind === 'out' ? nutritionOf(body.nutrition) : null;
+      const title = kind === 'out' ? text(body.title, 200, 'The place', false) || 'Ate out' : p?.title ?? 'Skipped';
+      const mark = async (who, nutrition) => {
+        await db.run(p ? 'DELETE FROM eaten WHERE user = ? AND plan_id = ?' : "DELETE FROM eaten WHERE user = ? AND plan_id IS NULL AND kind <> 'ate' AND date = ? AND slot = ?", who, ...(p ? [p.id] : [day, slot]));
+        await db.run('INSERT INTO eaten (user, date, slot, plan_id, title, servings, nutrition, at, kind, recipe_id) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)',
+          who, day, slot, p?.id ?? null, title, nutrition && JSON.stringify(nutrition), stamp(), kind, p?.recipe_id ?? null);
+      };
+      await mark(user, own);
+      // "Both of us" fills in the other person only where they haven't said anything themselves.
+      if (body.both) for (const u of users.filter((x) => x.id !== user)) {
+        const said = await (p ? db.get('SELECT 1 AS x FROM eaten WHERE user = ? AND plan_id = ?', u.id, p.id) : db.get('SELECT 1 AS x FROM eaten WHERE user = ? AND date = ? AND slot = ?', u.id, day, slot));
+        if (!said) await mark(u.id, null);
+      }
+      await note(user, `marked ${slot} on ${day} as ${kind === 'out' ? 'eating out' : 'skipped'}${body.both ? ' for both of you' : ''}`);
+      return;
+    }
+    if (p && await db.get("SELECT 1 AS x FROM eaten WHERE plan_id = ? AND user = ? AND kind = 'ate'", p.id, user)) return;
+    const r = p?.recipe_id ? await db.get('SELECT nutrition FROM recipes WHERE id = ?', p.recipe_id) : null;
+    const servings = number(body.servings ?? 1, 0.25, 20, 'Servings');
+    const per = r ? JSON.parse(r.nutrition ?? 'null') : nutritionOf(body.nutrition);
+    const total = per && Object.fromEntries(NUTRIENTS.map((n) => [n, Math.round(per[n] * servings)]));
+    const title = p?.title ?? text(body.title, 200, 'The meal');
+    if (p) await db.run('DELETE FROM eaten WHERE plan_id = ? AND user = ?', p.id, user); // changing from skipped or out
+    const { id } = await db.run('INSERT INTO eaten (user, date, slot, plan_id, title, servings, nutrition, at, recipe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      user, day, slot, p?.id ?? null, title, servings, total && JSON.stringify(total), stamp(), p?.recipe_id ?? null);
+    return { id };
+  }
+
   // Anyone may read. Every route marked `edit` needs a signed-in person.
   const routes = [
     ['GET', '/api/me', ({ user }) => ({ user: users.find((u) => u.id === user) ?? null, users })],
     ['GET', '/api/recipes', async ({ user }) => ({ recipes: await recipes(Boolean(user)) })],
     ['GET', '/api/week', ({ query, user }) => week(monday(query.get('start')), user)],
+    // Who is out or away is only shown to the household.
+    ['GET', '/api/calendar', async ({ query, user }) => {
+      const from = date(query.get('from')), to = date(query.get('to'));
+      need(to >= from && to <= addDays(from, 100), 'That’s too many days at once.');
+      return { plan: await planned(from, to), busy: user ? await busy(from, addDays(to, 365)) : [] };
+    }],
     ['GET', '/api/shopping', ({ query }) => shopping(monday(query.get('start')))],
     ['GET', '/api/pantry', async () => ({ items: await pantryList() })],
     ['GET', '/api/ideas', ({ query }) => {
@@ -237,6 +300,25 @@ export async function createApp({ db, config, auth, limiter, fetchPage, readReci
       else await db.run('DELETE FROM ratings WHERE recipe_id = ? AND user = ?', r.id, user);
       if (value) await note(user, value > 0 ? `likes ${r.title}` : `would rather skip ${r.title}`);
     }],
+    // Photos are kept apart from the rest of the data, named after their content.
+    ['edit GET', '/api/photo/:name', async ({ id }) => {
+      const data = await photos.get(id);
+      need(data, 'That photo is gone.', 404);
+      return { data };
+    }],
+    ['edit PUT', '/api/recipes/:id/photo', async ({ id, body, user }) => {
+      const r = await recipeRow(id);
+      let name = null;
+      if (body.data !== null) {
+        need(typeof body.data === 'string' && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(body.data), 'That isn’t a JPEG photo.');
+        name = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body.data)))].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join('');
+        await photos.put(name, body.data);
+      }
+      await db.run('UPDATE recipes SET photo = ?, updated_by = ?, updated_at = ? WHERE id = ?', name, user, stamp(), r.id);
+      if (r.photo && r.photo !== name && !(await db.get('SELECT 1 AS x FROM recipes WHERE photo = ?', r.photo))) await photos.remove(r.photo);
+      await note(user, `${name ? 'added a photo to' : 'removed the photo from'} ${r.title}`);
+      return { photo: name };
+    }],
     ['edit POST', '/api/estimate', ({ body }) => estimateNutrition(lines(body.ingredients, 80, 'Ingredients'), number(body.servings, 0.5, 50, 'Servings'))],
     ['edit POST', '/api/import', async ({ body }) => {
       if (body.text) {
@@ -254,13 +336,20 @@ export async function createApp({ db, config, auth, limiter, fetchPage, readReci
       const title = r?.title ?? text(body.title, 200, 'The meal');
       const day = date(body.date), slot = oneOf(body.slot, SLOTS, 'That meal');
       const { id } = await db.run('INSERT INTO plan (date, slot, recipe_id, title, servings, added_by, at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        day, slot, r?.id ?? null, title, number(body.servings ?? r?.servings ?? 2, 0.5, 50, 'Servings'), user, stamp());
+        day, slot, r?.id ?? null, title, number(body.servings ?? r?.servings ?? 2, 0, 50, 'Servings'), user, stamp());
       await note(user, `planned ${title} for ${slot} on ${day}`);
       return { id };
     }],
-    ['edit PATCH', '/api/plan/:id', async ({ id, body }) => {
-      const { changes } = await db.run('UPDATE plan SET servings = ? WHERE id = ?', number(body.servings, 0.5, 50, 'Servings'), Number(id));
-      need(changes, 'That meal is no longer on the plan.', 404);
+    ['edit PATCH', '/api/plan/:id', async ({ id, body, user }) => {
+      const p = await db.get('SELECT * FROM plan WHERE id = ?', Number(id));
+      need(p, 'That meal is no longer on the plan.', 404);
+      const day = body.date === undefined ? p.date : date(body.date), slot = body.slot === undefined ? p.slot : oneOf(body.slot, SLOTS, 'That meal');
+      await db.run('UPDATE plan SET servings = ?, date = ?, slot = ? WHERE id = ?', body.servings === undefined ? p.servings : number(body.servings, 0, 50, 'Servings'), day, slot, p.id);
+      if (day === p.date && slot === p.slot) return;
+      // "Ate" goes with the meal. Skipping or eating out was about the old time, so it stays there.
+      await db.run("UPDATE eaten SET date = ?, slot = ? WHERE plan_id = ? AND kind = 'ate'", day, slot, p.id);
+      await db.run("UPDATE eaten SET plan_id = NULL, recipe_id = NULL WHERE plan_id = ? AND kind <> 'ate'", p.id);
+      await note(user, `moved ${p.title} to ${slot} on ${day}`);
     }],
     ['edit DELETE', '/api/plan/:id', async ({ id, user }) => {
       const p = await db.get('SELECT * FROM plan WHERE id = ?', Number(id));
@@ -268,38 +357,28 @@ export async function createApp({ db, config, auth, limiter, fetchPage, readReci
       await db.run('DELETE FROM plan WHERE id = ?', p.id);
       await note(user, `took ${p.title} off ${p.date}`);
     }],
-    ['edit POST', '/api/eaten', async ({ body, user }) => {
-      const p = body.planId ? await db.get('SELECT * FROM plan WHERE id = ?', Number(body.planId)) : null;
-      need(p || !body.planId, 'That meal is no longer on the plan.', 404);
-      const kind = oneOf(body.kind ?? 'ate', KINDS, 'That'), day = p?.date ?? date(body.date), slot = p?.slot ?? oneOf(body.slot, SLOTS, 'That meal');
-      if (kind !== 'ate') {
-        const own = kind === 'out' ? nutritionOf(body.nutrition) : null;
-        const title = kind === 'out' ? text(body.title, 200, 'The place', false) || 'Ate out' : p?.title ?? 'Skipped';
-        const mark = async (who, nutrition) => {
-          await db.run(p ? 'DELETE FROM eaten WHERE user = ? AND plan_id = ?' : "DELETE FROM eaten WHERE user = ? AND plan_id IS NULL AND kind <> 'ate' AND date = ? AND slot = ?", who, ...(p ? [p.id] : [day, slot]));
-          await db.run('INSERT INTO eaten (user, date, slot, plan_id, title, servings, nutrition, at, kind, recipe_id) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)',
-            who, day, slot, p?.id ?? null, title, nutrition && JSON.stringify(nutrition), stamp(), kind, p?.recipe_id ?? null);
-        };
-        await mark(user, own);
-        // "Both of us" fills in the other person only where they haven't said anything themselves.
-        if (body.both) for (const u of users.filter((x) => x.id !== user)) {
-          const said = await (p ? db.get('SELECT 1 AS x FROM eaten WHERE user = ? AND plan_id = ?', u.id, p.id) : db.get('SELECT 1 AS x FROM eaten WHERE user = ? AND date = ? AND slot = ?', u.id, day, slot));
-          if (!said) await mark(u.id, null);
-        }
-        await note(user, `marked ${slot} on ${day} as ${kind === 'out' ? 'eating out' : 'skipped'}${body.both ? ' for both of you' : ''}`);
-        return;
-      }
-      if (p && await db.get("SELECT 1 AS x FROM eaten WHERE plan_id = ? AND user = ? AND kind = 'ate'", p.id, user)) return;
-      const r = p?.recipe_id ? await db.get('SELECT nutrition FROM recipes WHERE id = ?', p.recipe_id) : null;
-      const servings = number(body.servings ?? 1, 0.25, 20, 'Servings');
-      const per = r ? JSON.parse(r.nutrition ?? 'null') : nutritionOf(body.nutrition);
-      const total = per && Object.fromEntries(NUTRIENTS.map((n) => [n, Math.round(per[n] * servings)]));
-      const title = p?.title ?? text(body.title, 200, 'The meal');
-      if (p) await db.run('DELETE FROM eaten WHERE plan_id = ? AND user = ?', p.id, user); // changing from skipped or out
-      const { id } = await db.run('INSERT INTO eaten (user, date, slot, plan_id, title, servings, nutrition, at, recipe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        user, day, slot, p?.id ?? null, title, servings, total && JSON.stringify(total), stamp(), p?.recipe_id ?? null);
+    ['edit POST', '/api/busy', async ({ body, user }) => {
+      const f = busyFields(body);
+      const { id } = await db.run('INSERT INTO busy (first, last, slots, who, kind, title, added_by, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', ...f, user, stamp());
+      await note(user, `added ${f[5]} on ${f[0]}`);
       return { id };
     }],
+    ['edit PUT', '/api/busy/:id', async ({ id, body }) => {
+      const { changes } = await db.run('UPDATE busy SET first = ?, last = ?, slots = ?, who = ?, kind = ?, title = ? WHERE id = ?', ...busyFields(body), Number(id));
+      need(changes, 'That’s no longer on the calendar.', 404);
+    }],
+    ['edit DELETE', '/api/busy/:id', async ({ id, user }) => {
+      const b = await db.get('SELECT * FROM busy WHERE id = ?', Number(id));
+      if (!b) return;
+      await db.run('DELETE FROM busy WHERE id = ?', b.id);
+      await note(user, `removed ${b.title} on ${b.first}`);
+    }],
+    // One tap for a meal made of several dishes.
+    ['edit POST', '/api/eaten/all', async ({ body, user }) => {
+      need(Array.isArray(body.planIds) && body.planIds.length <= 20, 'That meal should be a list.');
+      for (const planId of body.planIds) await recordMeal({ planId, kind: oneOf(body.kind, ['ate', 'skipped'], 'That') }, user);
+    }],
+    ['edit POST', '/api/eaten', ({ body, user }) => recordMeal(body, user)],
     ['edit DELETE', '/api/eaten/:id', async ({ id, user }) => {
       const { changes } = await db.run('DELETE FROM eaten WHERE id = ? AND user = ?', Number(id), user);
       need(changes, 'You can only change your own meals.', 403);
@@ -370,7 +449,7 @@ export async function createApp({ db, config, auth, limiter, fetchPage, readReci
     ['edit DELETE', '/api/pantry', async ({ body }) => { await db.run('DELETE FROM pantry WHERE key = ?', text(body.key, 200, 'The item')); }],
   ].map(([how, path, run]) => {
     const edit = how.startsWith('edit ');
-    return { edit, method: how.replace('edit ', ''), pattern: new RegExp(`^${path.replace(':id', '(\\d{1,12})')}$`), run };
+    return { edit, method: how.replace('edit ', ''), pattern: new RegExp(`^${path.replace(':id', '(\\d{1,12})').replace(':name', '([0-9a-f]{24})')}$`), run };
   });
 
   const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data ?? { ok: true }), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers } });
@@ -388,7 +467,7 @@ export async function createApp({ db, config, auth, limiter, fetchPage, readReci
         // Requiring JSON means another website can't make a signed-in browser send an edit.
         need(/^application\/json\b/.test(request.headers.get('content-type') ?? ''), 'Send JSON.', 415);
         const raw = await request.text();
-        need(raw.length < 200_000, 'That’s too much text.', 413);
+        need(raw.length < (url.pathname.endsWith('/photo') ? 900_000 : 200_000), 'That’s too much text.', 413);
         try { body = JSON.parse(raw || '{}'); } catch { need(false, 'That isn’t valid JSON.'); }
         need(body && typeof body === 'object' && !Array.isArray(body), 'That isn’t valid JSON.');
       }

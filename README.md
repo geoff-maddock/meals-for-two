@@ -2,9 +2,10 @@
 
 A small shared meal planner for a two-person household. Plan the week, record what each of you ate, keep a pantry, and get a shopping list that leaves out what you already have.
 
-- **Week**: breakfast, lunch and dinner for each day. Each person marks what they ate, skipped or swapped for eating out, and sees their own nutrition totals. Every planned recipe shows which ingredients you have, bought or still need.
+- **Week**: breakfast, lunch and dinner for each day. Each person marks what they ate, skipped or swapped for eating out, and sees their own nutrition totals. Drag a meal by its handle, or tap the handle, to move it to another day or slot. Every planned recipe shows which ingredients you have, bought or still need.
+- **Calendar**: look ahead by month and block in reservations, trips and other plans, for one or both of you. Tap any date to add to it.
 - **Ideas**: nine suggestions a week, scored on what you've both hearted, what's in the pantry, variety, and what you haven't had lately. Each one says why it was picked. Paste recipe links there to add your own ideas.
-- **Recipes**: 24 starter recipes, plus your own. Import from a link, or paste the text when a site blocks imports. Imports are cut down to the ingredients, a few short steps and nutrition. Heart what you like, then look back at each person's favorites, when they were hearted and how often you've had them.
+- **Recipes**: 24 starter recipes, plus your own. Import from a link, or paste the text when a site blocks imports. Imports are cut down to the ingredients, a few short steps and nutrition. Heart what you like, add a photo if you want one, and look back at each person's favorites, when they were hearted and how often you've had them.
 - **Shopping**: ingredients added up across the week and sorted by aisle. Ticked items move to the pantry when you're done.
 - **Pantry**: what's in the fridge, freezer and cupboards, and what's running low.
 

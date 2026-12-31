@@ -25,6 +25,8 @@ async function pretendGitHub() {
     const path = url.split('/contents/')[1], file = files.get(path);
     if (method === 'GET') return file ? reply(200, { sha: file.sha, content: Buffer.from(file.text).toString('base64') }) : reply(404);
     const b = JSON.parse(body);
+    if (method === 'DELETE') { files.delete(path); return reply(200); }
+    if (file && !b.sha) return reply(422);
     if (file?.sha !== b.sha) return reply(409);
     const sha = `s${++hub.saves}`, text = Buffer.from(b.content, 'base64').toString();
     files.set(path, { sha, text });
@@ -102,4 +104,16 @@ test('recipe links are read by the job in the data repository', async () => {
   assert.deepEqual([refused.status, /403/.test(refused.data.error)], [422, true]);
   assert.equal([...hub.files.keys()].filter((f) => f.startsWith('requests/')).length, 1);
   assert.equal((await alex.request('POST', '/api/ideas/link', { start: START, url: good })).data.known, true);
+});
+
+test('photos are saved as separate files and survive the other person saving first', async () => {
+  const hub = await pretendGitHub(), [alex, sam] = [await signedIn(hub, 'alex-test'), await signedIn(hub, 'sam-test')];
+  const data = Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString('base64');
+  await sam.request('POST', '/api/pantry', { name: 'rice' });
+  const { photo } = (await alex.request('PUT', '/api/recipes/1/photo', { data })).data;
+  assert.ok(hub.files.has(`photos/${photo}.jpg`));
+  const saved = JSON.parse(hub.files.get('meals.json').text).tables;
+  assert.deepEqual([saved.recipes[0].photo, saved.pantry.length], [photo, 1]);
+  await alex.request('PUT', '/api/recipes/1/photo', { data: null });
+  assert.ok(!hub.files.has(`photos/${photo}.jpg`));
 });

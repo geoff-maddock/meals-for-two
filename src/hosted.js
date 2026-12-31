@@ -2,7 +2,7 @@
 import { createApp } from './app.js';
 import { openKey } from './locked-key.js';
 import { SCHEMA } from './schema.js';
-import { dump, restore } from './snapshot.js';
+import { dump, restore, VERSION } from './snapshot.js';
 
 const FILE = 'meals.json';
 const FRESH = 15_000; // how long to trust the copy in hand before asking GitHub again
@@ -30,21 +30,38 @@ export function createHosted({ SQL, keys, storage, fetch, pause = wait, now = ()
   try { me = JSON.parse(storage.getItem('meals-for-two')); } catch { /* signed out */ }
   if (me?.repo !== keys?.repo) me = null;
 
-  async function github(method, path, body) {
+  async function github(method, path, body, cache = 'no-store') {
     let res;
     try {
-      res = await fetch(`https://api.github.com/repos/${keys.repo}/${path}`, { method, cache: 'no-store', body: body && JSON.stringify(body), headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${me.token}` } });
+      res = await fetch(`https://api.github.com/repos/${keys.repo}/${path}`, { method, cache, body: body && JSON.stringify(body), headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${me.token}` } });
     } catch { throw new Error('Can’t reach GitHub. Check your connection.'); }
     if (res.status === 401) { forget(); throw new Error('The key for saving has expired. Make a new one and run “npm run online” again.'); }
     return { status: res.status, data: await res.json().catch(() => ({})) };
   }
+  // Photos are separate files. A name always means the same picture, so the browser can keep its copy.
+  const photos = {
+    async get(name) { const { status, data } = await github('GET', `contents/photos/${name}.jpg`, null, 'force-cache'); return status === 200 ? data.content.replace(/\s/g, '') : null; },
+    async put(name, content) {
+      for (let turn = 0; turn < 5; turn++) {
+        const { status } = await github('PUT', `contents/photos/${name}.jpg`, { message: 'Add a photo', content });
+        if (status === 201 || status === 422) return; // 422: it's already there
+        if (status !== 409) break;
+        await pause(400 * (turn + 1));
+      }
+      throw new Error('Couldn’t save the photo. Try again.');
+    },
+    async remove(name) {
+      const { status, data } = await github('GET', `contents/photos/${name}.jpg`);
+      if (status === 200) await github('DELETE', `contents/photos/${name}.jpg`, { message: 'Remove a photo', sha: data.sha });
+    },
+  };
   const forget = () => { me = null; base = null; app = null; storage.removeItem('meals-for-two'); };
 
   async function build() {
     db?.close();
     db = sqlDb(SQL);
     if (base) await restore(db, base.data.tables);
-    app = await createApp({ db, now, config: { users: base?.data.people ?? [] }, readRecipe: async (url) => {
+    app = await createApp({ db, now, photos, config: { users: base?.data.people ?? [] }, readRecipe: async (url) => {
       const found = await (reads.get(url) ?? Promise.reject(new Error('It wasn’t read in time')));
       if (found.error) throw new Error(found.error);
       return found.draft;
@@ -59,7 +76,9 @@ export function createHosted({ SQL, keys, storage, fetch, pause = wait, now = ()
     if (base?.sha === data.sha && app) return;
     // GitHub leaves the content out of this answer once the file passes 1 MB.
     const content = data.content || (await github('GET', `git/blobs/${data.sha}`)).data.content;
-    base = { sha: data.sha, data: JSON.parse(decode(content)) };
+    const latest = JSON.parse(decode(content));
+    if (latest.version > VERSION) throw new Error('The app has been updated. Reload this page.');
+    base = { sha: data.sha, data: latest };
     await build();
   }
 

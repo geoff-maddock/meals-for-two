@@ -11,7 +11,11 @@
 - **Ideas come from a scoring rule, not a paid AI service.** It costs nothing, needs no key, and can say why it picked each meal. See `src/ideas.js`.
 - **The shopping list is worked out, not stored.** Only ticks and extra items are saved, so changing the plan changes the list.
 - **The pantry tracks whether you have something, not how much.** Exact stock is too much work to keep up. The "Already have" section shows the week's amounts so you can check.
-- **A meal both people skipped or replaced by eating out drops off the shopping list.** If only one skips, the amounts stay, since there may be leftovers. Change the servings to cook less.
+- **Photos are shrunk in the browser and stored outside the main data**, in `data/photos/` or the data repository's `photos/`. Only signed-in people see them.
+- **Zero servings means leftovers.** The meal counts toward nutrition and adds nothing to the shopping list.
+- **Plans on the calendar are only shown to signed-in people**, since they say when nobody is home.
+- **Each build goes in its own folder**, so a browser never mixes files from two versions.
+- **A meal both people skipped, replaced by eating out or have other plans for drops off the shopping list.** If only one skips, the amounts stay, since there may be leftovers. Change the servings to cook less.
 
 ## Layout
 

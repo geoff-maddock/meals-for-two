@@ -11,6 +11,7 @@ export function openDb(path) {
     db.exec(`BEGIN; ALTER TABLE eaten ADD COLUMN kind TEXT NOT NULL DEFAULT 'ate'; ALTER TABLE eaten ADD COLUMN recipe_id INTEGER;
       UPDATE eaten SET recipe_id = (SELECT recipe_id FROM plan WHERE plan.id = eaten.plan_id); COMMIT;`);
   }
+  if (!db.prepare('PRAGMA table_info(recipes)').all().some((c) => c.name === 'photo')) db.exec('ALTER TABLE recipes ADD COLUMN photo TEXT');
   return {
     all: async (sql, ...args) => db.prepare(sql).all(...args),
     get: async (sql, ...args) => db.prepare(sql).get(...args) ?? null,

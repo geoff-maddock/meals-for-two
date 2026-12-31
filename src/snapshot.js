@@ -1,5 +1,7 @@
 // The whole household as plain JSON, one row per line, so each save is a readable change in the data repository.
-const TABLES = ['recipes', 'ratings', 'plan', 'eaten', 'pantry', 'shop_extra', 'shop_state', 'ideas', 'avoid', 'activity'];
+const TABLES = ['recipes', 'ratings', 'plan', 'eaten', 'pantry', 'shop_extra', 'shop_state', 'ideas', 'avoid', 'busy', 'activity'];
+
+export const VERSION = 2; // raise this when an older open page could lose something by saving
 
 export async function dump(db, people) {
   const parts = [];
@@ -7,7 +9,7 @@ export async function dump(db, people) {
     const rows = await db.all(t === 'activity' ? 'SELECT * FROM (SELECT * FROM activity ORDER BY id DESC LIMIT 200) ORDER BY id' : `SELECT * FROM ${t} ORDER BY rowid`);
     parts.push(`${JSON.stringify(t)}: [${rows.map((r) => `\n${JSON.stringify(r)}`).join(',')}]`);
   }
-  return `{"version": 1, "people": ${JSON.stringify(people)}, "tables": {\n${parts.join(',\n')}\n}}\n`;
+  return `{"version": ${VERSION}, "people": ${JSON.stringify(people)}, "tables": {\n${parts.join(',\n')}\n}}\n`;
 }
 
 export async function restore(db, tables) {

@@ -107,18 +107,60 @@ function drawTop() {
   for (const n of [...$('top').childNodes]) if (n.nodeType === 3 && n.data === 'null') n.remove();
 }
 
-function weekHead(title) {
+function weekHead(title, ...more) {
   const now = monday(new Date());
   const range = `${show(state.start, { month: 'short', day: 'numeric' })} – ${show(add(state.start, 6), { month: 'short', day: 'numeric' })}`;
   const go = (n) => () => { state.start = add(state.start, n); draw(); };
   return h('div', { class: 'head' }, h('h1', {}, title), h('div', { class: 'weeknav' },
     btn('‹', go(-7), '', { 'aria-label': 'Previous week' }),
     btn(state.start === now ? `This week, ${range}` : range, () => { state.start = now; draw(); }, 'quiet num', { title: 'Go to this week' }),
-    btn('›', go(7), '', { 'aria-label': 'Next week' })));
+    btn('›', go(7), '', { 'aria-label': 'Next week' }), more));
 }
 
 const facts = (r) => h('div', { class: 'facts num' }, r.minutes && h('span', {}, `${r.minutes} min`), h('span', {}, `Serves ${r.servings}`),
   r.nutrition && h('span', {}, `${r.nutritionFrom === 'estimate' ? 'about ' : ''}${r.nutrition.kcal} kcal`), r.nutrition && h('span', {}, `${r.nutrition.protein} g protein`));
+
+// Photos load when they come into view. Each is fetched once and kept while the app is open.
+const pictures = new Map();
+function photo(r, big) {
+  if (!r.photo) return null;
+  const img = h('img', { class: big ? 'photo big' : 'photo', alt: `Photo of ${r.title}` });
+  const load = async () => {
+    if (!pictures.has(r.photo)) pictures.set(r.photo, api('GET', `photo/${r.photo}`).then(({ data }) => URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: 'image/jpeg' }))));
+    try { img.src = await pictures.get(r.photo); } catch { pictures.delete(r.photo); img.remove(); }
+  };
+  const seen = new IntersectionObserver(([e]) => { if (e.isIntersecting) { seen.disconnect(); load(); } }, { rootMargin: '300px' });
+  seen.observe(img);
+  return img;
+}
+
+/** Shrinks a picture and saves it as a JPEG, which also drops the location phones store in photos. */
+async function shrink(file) {
+  let bitmap;
+  try { bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { throw new Error('This browser can’t open that picture. Try a JPEG or PNG.'); }
+  for (const [side, quality] of [[1200, .82], [1000, .7], [800, .6]]) {
+    const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+    const canvas = h('canvas', { width: String(Math.round(bitmap.width * scale)), height: String(Math.round(bitmap.height * scale)) });
+    const pen = canvas.getContext('2d');
+    pen.fillStyle = '#fff'; pen.fillRect(0, 0, canvas.width, canvas.height);
+    pen.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const data = canvas.toDataURL('image/jpeg', quality).split(',')[1];
+    if (data.length < 800_000) return data;
+  }
+  throw new Error('That picture is too large.');
+}
+
+function photoButtons(r, close) {
+  const save = async (data) => { await api('PUT', `recipes/${r.id}/photo`, { data }); close(); await draw(true); openRecipe(r.id); };
+  const pick = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => {
+    if (!pick.files[0]) return;
+    add.disabled = true; add.textContent = 'Saving the photo…';
+    try { await save(await shrink(pick.files[0])); } catch (e) { toast(e.message); add.disabled = false; add.textContent = label; }
+    pick.value = '';
+  } });
+  const label = r.photo ? 'Change photo' : 'Add a photo', add = btn(label, () => pick.click());
+  return [pick, add, r.photo && btn('Remove photo', () => save(null).catch((e) => toast(e.message)), 'bad')];
+}
 
 function hearts(r) {
   return state.users.map((u, i) => {
@@ -133,7 +175,7 @@ function hearts(r) {
 
 // Week
 async function drawWeek() {
-  const { plan, eaten } = await api('GET', `week?start=${state.start}`);
+  const { plan, eaten, busy } = await api('GET', `week?start=${state.start}`);
   const today = iso(new Date());
   const days = Array.from({ length: 7 }, (_, i) => add(state.start, i));
   const total = (user, rows) => {
@@ -142,8 +184,10 @@ async function drawWeek() {
   };
   const line = (t) => `${t.kcal.toLocaleString()} kcal, ${t.protein} g protein, ${t.fiber} g fiber`;
 
-  const mealCard = (p) => h('div', { class: 'meal' },
-    recipe(p.recipeId) ? h('button', { class: 'title', onclick: () => openRecipe(p.recipeId) }, p.title) : h('div', { class: 'title' }, p.title),
+  const mealCard = (p) => h('div', { class: 'meal', 'data-plan': p.id, onpointerdown: state.user && ((e) => { if (e.pointerType === 'mouse' && e.button === 0 && !e.target.closest('.foot, .stock, .grip')) startDrag(e, p); }) },
+    state.user && h('button', { class: 'icon grip', 'aria-label': `Move ${p.title}`, title: 'Drag, or tap to choose a day', onpointerdown: (e) => { if (e.button === 0) startDrag(e, p); }, onclick: () => { if (!justDragged()) moveMeal(p); } }, '⠿'),
+    recipe(p.recipeId) ? h('button', { class: 'title', onclick: () => { if (!justDragged()) openRecipe(p.recipeId); } }, p.title) : h('div', { class: 'title' }, p.title),
+    p.servings === 0 && h('div', { class: 'small soft' }, 'Leftovers, nothing to buy'),
     p.ingredients?.length > 0 && stockButton(p),
     state.user && h('div', { class: 'foot' }, state.users.map((u, i) => {
       const row = eaten.find((e) => e.planId === p.id && e.user === u.id), mine = u.id === state.user.id;
@@ -167,15 +211,18 @@ async function drawWeek() {
     return each.length ? [u, Object.fromEntries(NUTRIENTS.map(([n]) => [n, Math.round(each.reduce((s, t) => s + t[n], 0) / each.length)])), each.length, unknown] : null;
   }).filter(Boolean);
 
-  return [weekHead('The week'),
+  return [weekHead('The week', h('a', { class: 'btn', href: '#calendar' }, 'Calendar')),
     !plan.length && h('div', { class: 'empty' }, h('h2', {}, 'Nothing planned yet'), h('p', {}, 'Start from this week’s ideas, or add meals to the days below.'), h('a', { class: 'btn main', href: '#ideas' }, 'See ideas')),
     averages.length > 0 && h('p', { class: 'totals averages' }, averages.map(([u, t, n, unknown]) => h('span', { class: `stem p${who(u)}` }, `${u.name}, daily average over ${n} day${n > 1 ? 's' : ''}: ${line(t)}${unknown ? ', not counting meals without calories' : ''}`))),
     h('div', {}, days.map((d) => h('div', { class: `day ${d === today ? 'today' : ''}` },
-      h('div', { class: 'date' }, h('b', {}, show(d, { weekday: 'long' })), h('span', { class: 'soft num' }, show(d, { month: 'short', day: 'numeric' }))),
+      h('button', { class: 'date', 'aria-label': `Add a meal or plans on ${show(d, { weekday: 'long', month: 'long', day: 'numeric' })}`, onclick: () => openDay(d) }, h('b', {}, show(d, { weekday: 'long' })), h('span', { class: 'soft num' }, show(d, { month: 'short', day: 'numeric' })), h('span', { class: 'plus', 'aria-hidden': 'true' }, '+')),
       h('div', { class: 'slots' }, SLOTS.map(([slot, label]) => {
-        const planned = plan.filter((p) => p.date === d && p.slot === slot), others = loose(d, slot);
-        if (slot === 'snack' && !planned.length && !others.length) return null;
-        return h('div', { class: 'slot' }, h('div', { class: 'label' }, label), planned.map(mealCard), others.map(extra),
+        const planned = plan.filter((p) => p.date === d && p.slot === slot), others = loose(d, slot), away = busy.filter((b) => b.first <= d && b.last >= d && b.slots.includes(slot));
+        const mine = state.user && planned.length > 1 && !planned.some((p) => eaten.some((e) => e.planId === p.id && e.user === state.user.id));
+        const all = (kind) => () => edit(() => api('POST', 'eaten/all', { planIds: planned.map((p) => p.id), kind }));
+        if (slot === 'snack' && !planned.length && !others.length && !(away.length && away.some((b) => b.slots.length === 1))) return null;
+        return h('div', { class: 'slot', 'data-date': d, 'data-slot': slot }, h('div', { class: 'label' }, label), away.map(busyCard), planned.map(mealCard), others.map(extra),
+          mine && h('div', { class: 'row whole' }, h('span', { class: 'small soft' }, `All of ${label.toLowerCase()}:`), h('button', { class: 'who', onclick: all('ate') }, 'I ate it'), h('button', { class: 'who', onclick: all('skipped') }, d > today ? 'I’m skipping it' : 'I skipped it')),
           !planned.length && !others.length && (state.user ? h('button', { class: 'add', 'aria-label': `Add ${label.toLowerCase()} on ${show(d, { weekday: 'long' })}`, onclick: () => pickMeal(d, slot) }, '+ Add') : h('span', { class: 'soft small' }, 'Open')));
       })),
       state.user && h('div', { class: 'totals' }, state.users.map((u) => { const t = total(u, eaten.filter((e) => e.date === d)); return t && h('span', { class: `stem p${who(u)} num` }, line(t)); }),
@@ -185,6 +232,132 @@ async function drawWeek() {
       const { activity } = await api('GET', 'activity');
       e.target.append(activity.length ? h('ul', { class: 'list' }, activity.map((a) => h('li', {}, h('span', { class: 'what' }, h('span', { class: `stem p${who({ id: a.user })}` }), h('span', { class: 'txt' }, `${state.users.find((u) => u.id === a.user)?.name ?? 'Someone'} ${a.text.replace(/\d{4}-\d\d-\d\d/, (s) => show(s, { weekday: 'short', month: 'short', day: 'numeric' }))}`, h('small', {}, new Date(a.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))))))) : h('p', { class: 'soft' }, 'Nothing yet.'));
     } }, h('summary', {}, 'Recent changes'))];
+}
+
+// Moving meals. The handle works with a finger or a mouse, and with a mouse the whole card can be dragged.
+let droppedAt = 0;
+const justDragged = () => performance.now() - droppedAt < 300;
+function startDrag(start, p) {
+  const card = start.target.closest('.meal'), box = card.getBoundingClientRect();
+  let ghost = null, over = null, x = start.clientX, y = start.clientY, frame = 0;
+  const aim = () => {
+    ghost.style.translate = `${x - start.clientX}px ${y - start.clientY}px`;
+    const slot = document.elementFromPoint(x, y)?.closest('.slot[data-date]') ?? null;
+    if (slot !== over) { over?.classList.remove('over'); slot?.classList.add('over'); over = slot; }
+  };
+  const scroll = () => { // keep going when the finger nears the top or bottom of the screen
+    const edge = 90, bottom = innerHeight - 76, by = y < edge ? (y - edge) / 6 : y > bottom - edge ? (y - bottom + edge) / 6 : 0;
+    if (by) { scrollBy(0, by); aim(); }
+    frame = requestAnimationFrame(scroll);
+  };
+  const move = (e) => {
+    if (e.pointerId !== start.pointerId) return;
+    x = e.clientX; y = e.clientY;
+    if (!ghost) {
+      if (Math.hypot(x - start.clientX, y - start.clientY) < 7) return;
+      ghost = card.cloneNode(true);
+      ghost.classList.add('ghost');
+      Object.assign(ghost.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px` });
+      document.body.append(ghost);
+      card.classList.add('lifted');
+      document.body.classList.add('dragging');
+      frame = requestAnimationFrame(scroll);
+    }
+    aim();
+  };
+  const stop = (e) => {
+    if (e.type === 'keydown' ? e.key !== 'Escape' : e.pointerId !== start.pointerId) return;
+    for (const [type, run] of listeners) removeEventListener(type, run);
+    cancelAnimationFrame(frame);
+    if (!ghost) return;
+    droppedAt = performance.now();
+    ghost.remove(); card.classList.remove('lifted'); document.body.classList.remove('dragging'); over?.classList.remove('over');
+    if (e.type === 'pointerup' && over && (over.dataset.date !== p.date || over.dataset.slot !== p.slot)) {
+      over.append(card); // show it there at once; a failed save puts it back
+      saveMove(p, over.dataset.date, over.dataset.slot);
+    }
+  };
+  const listeners = [['pointermove', move], ['pointerup', stop], ['pointercancel', stop], ['keydown', stop]];
+  for (const [type, run] of listeners) addEventListener(type, run);
+}
+const slotName = (slot) => SLOTS.find(([v]) => v === slot)[1].toLowerCase();
+const saveMove = (p, date, slot) => edit(() => api('PATCH', `plan/${p.id}`, { date, slot }), `Moved to ${show(date, { weekday: 'long' })} ${slotName(slot)}`);
+
+const dayChoice = (first, days, value) => {
+  const el = h('select', {}, Array.from({ length: days }, (_, i) => add(first, i)).map((d) => h('option', { value: d }, show(d, { weekday: 'long', month: 'short', day: 'numeric' }))));
+  el.value = value;
+  return el;
+};
+const mealChoice = (value) => { const el = h('select', {}, SLOTS.map(([v, l]) => h('option', { value: v }, l))); el.value = value; return el; };
+
+function moveMeal(p) {
+  sheet(`Move ${p.title}`, (close) => {
+    const when = dayChoice(add(monday(day(p.date)), -7), 35, p.date), meal = mealChoice(p.slot);
+    return form(async () => { close(); await saveMove(p, when.value, meal.value); }, h('div', { class: 'grid2' }, field('Day', when), field('Meal', meal)), h('button', { type: 'submit', class: 'btn main' }, 'Move it'));
+  });
+}
+
+// Reservations, trips and other plans
+const KINDS = [['out', 'Eating out'], ['away', 'Away'], ['other', 'Other plans']];
+const names = (ids) => (ids.length === state.users.length ? 'Both of you' : state.users.filter((u) => ids.includes(u.id)).map((u) => u.name).join(', '));
+const stems = (ids) => state.users.filter((u) => ids.includes(u.id)).map((u) => h('span', { class: `stem p${who(u)}`, 'aria-hidden': 'true' }));
+const span = (b) => (b.first === b.last ? show(b.first, { weekday: 'short', month: 'short', day: 'numeric' }) : `${show(b.first, { month: 'short', day: 'numeric' })} to ${show(b.last, { month: 'short', day: 'numeric' })}`);
+const mealsOf = (b) => (b.slots.length === SLOTS.length ? 'all day' : b.slots.map(slotName).join(', '));
+const busyCard = (b) => h('button', { class: 'busy', onclick: () => editBusy(b) }, h('b', {}, b.title), h('span', { class: 'small' }, stems(b.who), names(b.who)));
+
+function editBusy(b) {
+  sheet(b.id ? b.title : 'Add plans', (close) => {
+    const kind = h('select', { onchange: () => { if (!b.id) for (const [v, , c] of slots) c.checked = kind.value === 'out' ? v === 'dinner' : true; } }, KINDS.map(([v, l]) => h('option', { value: v }, l)));
+    kind.value = b.kind ?? 'out';
+    const title = h('input', { value: b.id ? b.title : '', placeholder: 'Dinner reservation at 7, visiting family…', maxlength: 200 });
+    const first = h('input', { type: 'date', value: b.first, required: true, onchange: () => { if (last.value < first.value) last.value = first.value; } }), last = h('input', { type: 'date', value: b.last ?? b.first, required: true });
+    const slots = SLOTS.map(([v, l]) => [v, l, h('input', { type: 'checkbox', checked: b.slots ? b.slots.includes(v) : v === 'dinner' })]);
+    const people = state.users.map((u) => [u.id, u.name, h('input', { type: 'checkbox', checked: b.who ? b.who.includes(u.id) : true })]);
+    const ticked = (list) => list.filter(([, , c]) => c.checked).map(([v]) => v), boxes = (list) => h('div', { class: 'chips' }, list.map(([, l, c]) => h('label', {}, c, l)));
+    return form(async () => {
+      const body = { kind: kind.value, title: title.value, first: first.value, last: last.value, slots: ticked(slots), who: ticked(people) };
+      await (b.id ? api('PUT', `busy/${b.id}`, body) : api('POST', 'busy', body));
+      close(); toast('Saved'); await draw(true);
+    }, h('div', { class: 'grid2' }, field('Kind', kind), field('What', title, 'optional')), h('div', { class: 'grid2' }, field('First day', first), field('Last day', last)),
+    h('h3', {}, 'Which meals'), boxes(slots), h('h3', {}, 'Who'), boxes(people),
+    h('p', { class: 'small soft' }, 'If it covers both of you, those meals come off the shopping list.'),
+    h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn main' }, 'Save'), b.id && btn('Remove', () => { close(); edit(() => api('DELETE', `busy/${b.id}`), 'Removed'); }, 'bad')));
+  });
+}
+
+/** Everything on one date, with ways to add to it. */
+async function openDay(d) {
+  if (!state.user) return signIn();
+  let found;
+  try { found = await api('GET', `calendar?from=${d}&to=${d}`); } catch (e) { return toast(e.message); }
+  const { plan } = found, busy = found.busy.filter((b) => b.first <= d);
+  const open = [MEALS[2], MEALS[1], MEALS[0]].find(([s]) => !plan.some((p) => p.slot === s) && !busy.some((b) => b.slots.includes(s)))?.[0] ?? 'snack';
+  sheet(show(d, { weekday: 'long', month: 'long', day: 'numeric' }), (close) => [
+    busy.map(busyCard).map((c) => { c.addEventListener('click', close); return c; }),
+    plan.length > 0 && h('ul', { class: 'list' }, SLOTS.flatMap(([slot, label]) => plan.filter((p) => p.slot === slot).map((p) => h('li', {}, h('span', { class: 'what' }, h('span', { class: 'txt' }, p.title, h('small', {}, label))), h('button', { class: 'btn quiet small', 'aria-label': `Move ${p.title}`, onclick: () => { close(); moveMeal(p); } }, 'Move'))))),
+    !plan.length && !busy.length && h('p', { class: 'soft' }, 'Nothing planned yet.'),
+    h('div', { class: 'row' }, btn('Add a meal', () => { close(); pickMeal(d, open); }, 'main'), btn('Add other plans', () => { close(); editBusy({ first: d }); }),
+      current() === 'calendar' && btn('Open this week', () => { close(); state.start = monday(day(d)); location.hash = 'week'; }, 'quiet'))]);
+}
+
+async function drawCalendar() {
+  const now = iso(new Date());
+  state.month ??= `${state.start.slice(0, 7)}-01`;
+  const first = monday(day(state.month)), next = day(state.month), last = iso(new Date(next.getFullYear(), next.getMonth() + 1, 0));
+  const days = Array.from({ length: 42 }, (_, i) => add(first, i)).filter((d, i) => i < 35 || add(first, 35) <= last);
+  const { plan, busy } = await api('GET', `calendar?from=${days[0]}&to=${days.at(-1)}`);
+  const go = (n) => () => { const d = day(state.month); state.month = iso(new Date(d.getFullYear(), d.getMonth() + n, 1)); draw(true); };
+  const ahead = busy.filter((b) => b.last >= (state.month > now ? state.month : now)).slice(0, 20);
+  return [h('div', { class: 'head' }, h('h1', {}, show(state.month, { month: 'long', year: 'numeric' })), h('div', { class: 'weeknav' }, btn('‹', go(-1), '', { 'aria-label': 'Previous month' }), btn('Today', () => { state.month = `${now.slice(0, 7)}-01`; draw(true); }, 'quiet'), btn('›', go(1), '', { 'aria-label': 'Next month' }), h('a', { class: 'btn', href: '#week' }, 'Week'))),
+    h('div', { class: 'month' }, days.slice(0, 7).map((d) => h('div', { class: 'dow', 'aria-hidden': 'true' }, show(d, { weekday: 'short' }))), days.map((d) => {
+      const meals = plan.filter((p) => p.date === d), plans = busy.filter((b) => b.first <= d && b.last >= d), dinner = meals.filter((p) => p.slot === 'dinner');
+      return h('button', { class: `cell ${d.slice(0, 7) === state.month.slice(0, 7) ? '' : 'faded'} ${d === now ? 'now' : ''}`, onclick: () => openDay(d),
+        'aria-label': [show(d, { weekday: 'long', month: 'long', day: 'numeric' }), ...plans.map((b) => `${b.title}, ${names(b.who)}`), meals.length ? `${meals.length} planned` : 'nothing planned'].join('. ') },
+      h('span', { class: 'n num' }, Number(d.slice(8))), plans.map((b) => h('span', { class: `bar ${b.who.length === state.users.length ? 'both' : `p${who({ id: b.who[0] })}`}` }, h('span', {}, b.title))),
+      dinner.slice(0, 2).map((p) => h('span', { class: 'dish' }, p.title)), meals.length > 0 && h('span', { class: 'dots' }, MEALS.map(([s]) => h('i', { class: meals.some((p) => p.slot === s) ? 'on' : '' }))));
+    })),
+    state.user && h('section', {}, h('h2', {}, 'Coming up'), ahead.length ? h('ul', { class: 'list' }, ahead.map((b) => h('li', {}, h('span', { class: 'what' }, h('span', { class: 'txt' }, b.title, h('small', {}, `${span(b)}, ${mealsOf(b)}. ${names(b.who)}`))), btn('Edit', () => editBusy(b), 'quiet small', { 'aria-label': `Edit ${b.title}` })))) : h('p', { class: 'soft' }, 'No reservations, trips or other plans yet. Tap a date to add one.')),
+    !state.user && h('p', { class: 'soft' }, 'Sign in to see and add plans.')];
 }
 
 const counts = (items) => Object.fromEntries(['need', 'bought', 'have'].map((s) => [s, items.filter((i) => i.status === s).length]));
@@ -236,9 +409,9 @@ function ateOut(meal) {
 
 function planOptions(p) {
   sheet(p.title, (close) => {
-    const servings = h('input', { type: 'number', min: .5, max: 50, step: .5, value: p.servings, inputmode: 'decimal' });
+    const servings = h('input', { type: 'number', min: 0, max: 50, step: .5, value: p.servings, inputmode: 'decimal' });
     return form(async () => { await api('PATCH', `plan/${p.id}`, { servings: servings.value }); close(); await draw(true); },
-      field('Servings to cook', servings, 'The shopping list follows this.'),
+      field('Servings to cook', servings, 'The shopping list follows this. Use 0 for leftovers.'),
       h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn main' }, 'Save'),
         btn('Take off the plan', () => { close(); edit(() => api('DELETE', `plan/${p.id}`), 'Taken off the plan'); }, 'bad')));
   });
@@ -248,11 +421,7 @@ function pickMeal(date, slot, fixed) {
   if (!state.user) return signIn();
   const chosen = fixed && recipe(fixed);
   sheet(chosen ? `Plan ${chosen.title}` : 'Add a meal', (close) => {
-    const dates = Array.from({ length: 7 }, (_, i) => add(state.start, i));
-    const when = h('select', {}, dates.map((d) => h('option', { value: d }, show(d, { weekday: 'long', month: 'short', day: 'numeric' }))));
-    when.value = date ?? dates[0];
-    const meal = h('select', {}, SLOTS.map(([v, l]) => h('option', { value: v }, l)));
-    meal.value = slot;
+    const first = date ? monday(day(date)) : state.start, when = dayChoice(first, 28, date ?? first), meal = mealChoice(slot);
     const top = h('div', { class: 'grid2' }, field('Day', when), field('Meal', meal));
     const plan = async (body) => {
       const { id } = await api('POST', 'plan', { date: when.value, slot: meal.value, ...body });
@@ -262,8 +431,8 @@ function pickMeal(date, slot, fixed) {
       await draw(true);
     };
     if (chosen) {
-      const servings = h('input', { type: 'number', min: .5, max: 50, step: .5, value: chosen.servings, inputmode: 'decimal' });
-      top.append(field('Servings', servings));
+      const servings = h('input', { type: 'number', min: 0, max: 50, step: .5, value: chosen.servings, inputmode: 'decimal' });
+      top.append(field('Servings', servings, '0 for leftovers'));
       return form(() => plan({ recipeId: chosen.id, servings: servings.value }), top, h('button', { type: 'submit', class: 'btn main' }, 'Add to the week'));
     }
     const found = h('div', {});
@@ -299,7 +468,7 @@ async function drawIdeas() {
     return rows.length > 0 && h('section', {}, h('h2', {}, label), h('div', { class: 'cards' }, rows.map(({ recipeId, reasons, addedBy }) => {
       const r = recipe(recipeId), on = plan.find((p) => p.recipeId === recipeId);
       if (!r) return null;
-      return h('article', { class: 'card' }, h('button', { class: 'title', onclick: () => openRecipe(r.id) }, r.title), h('p', { class: 'why' }, `${reasons.join('. ')}.`), facts(r),
+      return h('article', { class: 'card' }, photo(r), h('button', { class: 'title', onclick: () => openRecipe(r.id) }, r.title), h('p', { class: 'why' }, `${reasons.join('. ')}.`), facts(r),
         h('div', { class: 'foot' }, on ? h('span', { class: 'small' }, `✓ Planned for ${show(on.date, { weekday: 'long' })}`) : btn('Add to week', () => pickMeal(null, slot, r.id), 'main'), hearts(r),
           addedBy && h('button', { class: 'icon', 'aria-label': `Take ${r.title} off the ideas`, title: 'Take off the ideas', onclick: () => edit(() => api('DELETE', 'ideas/link', { start: state.start, id: r.id })) }, '✕')));
     })));
@@ -375,7 +544,7 @@ async function drawRecipes() {
     }));
     const q = state.search.trim().toLowerCase();
     const rows = state.recipes.filter((r) => (!q || matches(r, q)) && (!mode() || mode().every((u) => r.liked[u.id]))).sort((a, b) => (mode() ? newest(b).localeCompare(newest(a)) : 0) || love(b) - love(a) || a.title.localeCompare(b.title));
-    grid.replaceChildren(...rows.map((r) => h('article', { class: 'card' }, h('button', { class: 'title', onclick: () => openRecipe(r.id) }, r.title), facts(r), mode() && history(r), h('div', { class: 'foot' }, hearts(r)))),
+    grid.replaceChildren(...rows.map((r) => h('article', { class: 'card' }, photo(r), h('button', { class: 'title', onclick: () => openRecipe(r.id) }, r.title), facts(r), mode() && history(r), h('div', { class: 'foot' }, hearts(r)))),
       ...(rows.length ? [] : [h('p', { class: 'soft' }, mode() && !q ? 'No favorites here yet. Tap a heart on any recipe to add one.' : 'No recipes match. Try an ingredient, such as fennel.')]));
   };
   fill();
@@ -387,12 +556,12 @@ async function drawRecipes() {
 function openRecipe(id) {
   const r = recipe(id);
   if (!r) return;
-  sheet(r.title, (close) => [facts(r), h('div', { class: 'row' }, hearts(r).flat().filter(Boolean).map((b) => { b.addEventListener('click', close); return b; })),
+  sheet(r.title, (close) => [photo(r, true), facts(r), h('div', { class: 'row' }, hearts(r).flat().filter(Boolean).map((b) => { b.addEventListener('click', close); return b; })),
     r.nutrition && h('div', {}, h('div', { class: 'nut' }, NUTRIENTS.map(([n, l]) => h('div', {}, h('b', {}, r.nutrition[n]), l))), h('p', { class: 'small soft' }, r.nutritionFrom === 'estimate' ? 'Per serving, estimated from the ingredients.' : 'Per serving, as entered or given by the source.')),
     h('h3', {}, 'Ingredients'), h('ul', { class: 'plain' }, r.ingredients.map((i) => h('li', {}, i))),
     r.steps.length > 0 && [h('h3', {}, 'Method'), h('ol', {}, r.steps.map((s) => h('li', {}, s)))], r.stepsHidden && h('p', { class: 'soft' }, 'The method is on the original site.'),
     r.notes && [h('h3', {}, 'Notes'), h('p', {}, r.notes)], r.sourceUrl && h('p', {}, h('a', { href: r.sourceUrl, target: '_blank', rel: 'noopener noreferrer' }, 'Original recipe')),
-    h('div', { class: 'row' }, btn('Add to week', () => { close(); pickMeal(null, r.slots[0], r.id); }, 'main'), state.user && btn('Edit', () => { close(); editRecipe(r); }))].flat(9));
+    h('div', { class: 'row' }, btn('Add to week', () => { close(); pickMeal(null, r.slots[0], r.id); }, 'main'), state.user && btn('Edit', () => { close(); editRecipe(r); }), state.user && photoButtons(r, close))].flat(9));
 }
 
 function importRecipe(from = '', ideaWeek) {
@@ -477,12 +646,12 @@ async function drawPantry() {
     h('div', { class: 'shop' }, PLACES.map(([id, label]) => { const rows = items.filter((p) => p.place === id); return rows.length > 0 && h('section', {}, h('h2', {}, label), h('ul', { class: 'list' }, rows.map(row))); }))];
 }
 
-const VIEWS = { week: drawWeek, ideas: drawIdeas, recipes: drawRecipes, shopping: drawShopping, pantry: drawPantry };
+const VIEWS = { week: drawWeek, calendar: drawCalendar, ideas: drawIdeas, recipes: drawRecipes, shopping: drawShopping, pantry: drawPantry };
 const current = () => (VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'week');
 let turn = 0;
 async function draw(stay) {
   const mine = ++turn, tab = current();
-  $('tabs').replaceChildren(...TABS.map(([id, label]) => h('a', { href: `#${id}`, 'aria-current': id === tab ? 'page' : null }, label)));
+  $('tabs').replaceChildren(...TABS.map(([id, label]) => h('a', { href: `#${id}`, 'aria-current': id === (tab === 'calendar' ? 'week' : tab) ? 'page' : null }, label)));
   try {
     state.recipes = (await api('GET', 'recipes')).recipes;
     const view = await VIEWS[tab]();
@@ -490,7 +659,7 @@ async function draw(stay) {
     const y = scrollY, focused = document.activeElement?.closest?.('main') && document.activeElement.getAttribute('aria-label');
     if (hosted && !state.user) view.unshift(h('p', { class: 'lead guest' }, 'These are the starter recipes. Sign in to see your own week, pantry and shopping list.'));
     $('main').replaceChildren(...view.flat(9).filter((v) => v instanceof Node));
-    document.title = `${TABS.find(([id]) => id === tab)[1]} · Meals for Two`;
+    document.title = `${tab === 'calendar' ? 'Calendar' : TABS.find(([id]) => id === tab)[1]} · Meals for Two`;
     scrollTo(0, stay ? y : 0);
     if (stay && focused) [...$('main').querySelectorAll('[aria-label]')].find((e) => e.getAttribute('aria-label') === focused)?.focus({ preventScroll: true });
   } catch (e) {
@@ -501,7 +670,7 @@ async function draw(stay) {
 
 addEventListener('hashchange', () => { draw(); $('main').focus({ preventScroll: true }); });
 // Pick up the other person's changes when the app comes back to the front.
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !document.querySelector('dialog') && !$('main').contains(document.activeElement?.closest('input'))) draw(true); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !document.querySelector('dialog, .ghost') && !$('main').contains(document.activeElement?.closest('input'))) draw(true); });
 
 state.start = monday(new Date());
 if (new Date().getDay() === 0 || new Date().getDay() === 6) state.start = add(state.start, 7); // at the weekend, plan the week ahead
