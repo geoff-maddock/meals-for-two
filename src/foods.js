@@ -63,7 +63,7 @@ zucchini;courgette,summer squash;produce;17,1.2,3.1,0.3,1;124;200;
 chicken breast;boneless skinless chicken breast;meat;120,22.5,0,2.6,0;140;200;
 chicken thigh;chicken,boneless skinless chicken thigh;meat;140,19.5,0,6.5,0;140;110;
 ground turkey;turkey,minced turkey;meat;150,19.5,0,8,0;225;;
-ground beef;beef,lean ground beef,steak,flank steak;meat;176,20,0,10,0;225;;
+ground beef;beef,minced beef,beef mince,lean ground beef,steak,flank steak;meat;176,20,0,10,0;225;;
 pork;pork tenderloin,pork chop,pork loin;meat;143,21,0,6,0;140;170;
 bacon;pancetta;meat;417,13,1,40,0;;28;slice=28
 sausage;chicken sausage,italian sausage;meat;200,16,3,14,0;;85;
@@ -103,7 +103,7 @@ couscous;pearl couscous;grains;376,13,77,0.6,5;173;;
 oats;oat,rolled oats,rolled oat,steel-cut oat,old-fashioned oat;grains;379,13,68,6.5,10;85;;
 pasta;spaghetti,penne,rigatoni,orzo,whole-wheat pasta,linguine,fusilli;grains;360,13,72,1.8,5;100;;
 soba;soba noodle,buckwheat noodle;grains;336,14,72,0.7,4;;;bundle=90
-noodle;rice noodle,ramen noodle,udon,udon noodle;grains;350,8,76,1.5,2;;;
+noodle;lo mein noodle,rice noodle,ramen noodle,udon,udon noodle;grains;350,8,76,1.5,2;;;
 bread;whole-grain bread,sourdough,sourdough bread,whole-wheat bread,toast;grains;250,10,45,3.5,6;;45;slice=45,loaf=700
 pita;pita bread,flatbread,naan;grains;275,9,55,1.5,4;;64;
 tortilla;flour tortilla,whole-wheat tortilla;grains;300,8,50,7.5,4;;64;
@@ -130,7 +130,7 @@ artichoke;artichoke heart;cans;53,2.9,11,0.2,5.7;168;;can=240,jar=240
 kimchi;sauerkraut;cans;20,1.2,3.5,0.4,2;150;;
 preserved lemon;;cans;30,0.8,7,0.3,3;150;40;
 olive oil;extra-virgin olive oil;oils;884,0,0,100,0;216;;
-neutral oil;vegetable oil,canola oil,avocado oil,grapeseed oil,sunflower oil,cooking spray,coconut oil;oils;884,0,0,100,0;218;;
+neutral oil;oil,vegetable oil,canola oil,avocado oil,grapeseed oil,sunflower oil,cooking spray,coconut oil;oils;884,0,0,100,0;218;;
 sesame oil;toasted sesame oil;oils;884,0,0,100,0;218;;
 vinegar;red wine vinegar,white wine vinegar,sherry vinegar,apple cider vinegar,rice vinegar;oils;20,0,0.6,0,0;240;;
 balsamic vinegar;balsamic;oils;88,0.5,17,0,0;255;;

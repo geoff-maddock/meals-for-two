@@ -4,7 +4,7 @@ const MEALS = [['breakfast', 'Breakfast'], ['lunch', 'Lunch'], ['dinner', 'Dinne
 const SLOTS = [...MEALS, ['snack', 'Snack']];
 const NUTRIENTS = [['kcal', 'kcal'], ['protein', 'g protein'], ['carbs', 'g carbs'], ['fat', 'g fat'], ['fiber', 'g fiber']];
 const PLACES = [['fridge', 'Fridge'], ['freezer', 'Freezer'], ['pantry', 'Pantry']];
-const state = { user: null, users: [], recipes: [], start: null, search: '' };
+const state = { user: null, users: [], recipes: [], start: null, search: '', fans: 'all' };
 
 // Text always goes in as text nodes, so nothing typed or imported can run as code.
 function h(tag, props = {}, ...children) {
@@ -135,26 +135,32 @@ async function drawWeek() {
 
   const mealCard = (p) => h('div', { class: 'meal' },
     recipe(p.recipeId) ? h('button', { class: 'title', onclick: () => openRecipe(p.recipeId) }, p.title) : h('div', { class: 'title' }, p.title),
+    p.ingredients?.length > 0 && stockButton(p),
     state.user && h('div', { class: 'foot' }, state.users.map((u, i) => {
       const row = eaten.find((e) => e.planId === p.id && e.user === u.id), mine = u.id === state.user.id;
-      return h('button', { class: `who p${i + 1} ${row ? 'on' : ''}`, disabled: !mine, 'aria-pressed': String(Boolean(row)), title: mine ? (row ? 'Undo' : 'Record that you ate this') : `Only ${u.name} can change this`,
-        onclick: () => edit(() => (row ? api('DELETE', `eaten/${row.id}`) : api('POST', 'eaten', { planId: p.id }))) }, `${row ? '✓ ' : ''}${u.name} ate`);
+      if (row) return h('button', { class: `who p${i + 1} ${row.kind === 'ate' ? 'on' : 'off'}`, disabled: !mine, title: mine ? 'Undo' : `Only ${u.name} can change this`, onclick: () => edit(() => api('DELETE', `eaten/${row.id}`)) }, said(u, row));
+      return mine && [
+        h('button', { class: `who p${i + 1}`, 'aria-label': `I ate ${p.title}`, onclick: () => edit(() => api('POST', 'eaten', { planId: p.id })) }, 'Ate'),
+        h('button', { class: 'who', 'aria-label': `I skipped ${p.title}`, onclick: () => edit(() => api('POST', 'eaten', { planId: p.id, kind: 'skipped' })) }, p.date > today ? 'Skipping' : 'Skipped'),
+        h('button', { class: 'who', 'aria-label': `Ate out instead of ${p.title}`, onclick: () => ateOut({ planId: p.id }) }, 'Ate out')];
     }),
     h('button', { class: 'icon x', 'aria-label': `Servings and options for ${p.title}`, onclick: () => planOptions(p) }, '⋯')));
 
-  const extra = (e) => h('div', { class: 'meal' }, h('div', { class: 'title' }, e.title), h('div', { class: 'foot small' },
+  const said = (u, e) => (e.kind === 'skipped' ? `${u.name} skipped` : e.kind === 'out' ? `${u.name} ate out${e.title === 'Ate out' ? '' : `: ${e.title}`}` : `✓ ${u.name} ate`);
+  const extra = (e) => h('div', { class: 'meal' }, h('div', { class: 'title' }, e.kind === 'skipped' ? 'Skipped' : e.kind === 'out' && e.title !== 'Ate out' ? `Ate out: ${e.title}` : e.title), h('div', { class: 'foot small' },
     h('span', { class: `stem p${who({ id: e.user })}` }, `${state.users.find((u) => u.id === e.user)?.name ?? ''}${e.nutrition ? `, ${e.nutrition.kcal} kcal` : ''}`),
     e.user === state.user?.id && h('button', { class: 'icon x', 'aria-label': `Remove ${e.title}`, onclick: () => edit(() => api('DELETE', `eaten/${e.id}`)) }, '✕')));
   const loose = (d, slot) => eaten.filter((e) => e.date === d && e.slot === slot && !plan.some((p) => p.id === e.planId));
 
   const averages = state.users.map((u) => {
     const each = days.map((d) => total(u, eaten.filter((e) => e.date === d))).filter(Boolean);
-    return each.length ? [u, Object.fromEntries(NUTRIENTS.map(([n]) => [n, Math.round(each.reduce((s, t) => s + t[n], 0) / each.length)])), each.length] : null;
+    const unknown = eaten.some((e) => e.user === u.id && e.kind !== 'skipped' && !e.nutrition);
+    return each.length ? [u, Object.fromEntries(NUTRIENTS.map(([n]) => [n, Math.round(each.reduce((s, t) => s + t[n], 0) / each.length)])), each.length, unknown] : null;
   }).filter(Boolean);
 
   return [weekHead('The week'),
     !plan.length && h('div', { class: 'empty' }, h('h2', {}, 'Nothing planned yet'), h('p', {}, 'Start from this week’s ideas, or add meals to the days below.'), h('a', { class: 'btn main', href: '#ideas' }, 'See ideas')),
-    averages.length > 0 && h('p', { class: 'totals averages' }, averages.map(([u, t, n]) => h('span', { class: `stem p${who(u)}` }, `${u.name}, daily average over ${n} day${n > 1 ? 's' : ''}: ${line(t)}`))),
+    averages.length > 0 && h('p', { class: 'totals averages' }, averages.map(([u, t, n, unknown]) => h('span', { class: `stem p${who(u)}` }, `${u.name}, daily average over ${n} day${n > 1 ? 's' : ''}: ${line(t)}${unknown ? ', not counting meals without calories' : ''}`))),
     h('div', {}, days.map((d) => h('div', { class: `day ${d === today ? 'today' : ''}` },
       h('div', { class: 'date' }, h('b', {}, show(d, { weekday: 'long' })), h('span', { class: 'soft num' }, show(d, { month: 'short', day: 'numeric' }))),
       h('div', { class: 'slots' }, SLOTS.map(([slot, label]) => {
@@ -170,6 +176,53 @@ async function drawWeek() {
       const { activity } = await api('GET', 'activity');
       e.target.append(activity.length ? h('ul', { class: 'list' }, activity.map((a) => h('li', {}, h('span', { class: 'what' }, h('span', { class: `stem p${who({ id: a.user })}` }), h('span', { class: 'txt' }, `${state.users.find((u) => u.id === a.user)?.name ?? 'Someone'} ${a.text.replace(/\d{4}-\d\d-\d\d/, (s) => show(s, { weekday: 'short', month: 'short', day: 'numeric' }))}`, h('small', {}, new Date(a.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))))))) : h('p', { class: 'soft' }, 'Nothing yet.'));
     } }, h('summary', {}, 'Recent changes'))];
+}
+
+const counts = (items) => Object.fromEntries(['need', 'bought', 'have'].map((s) => [s, items.filter((i) => i.status === s).length]));
+function stockButton(p) {
+  const n = counts(p.ingredients);
+  const words = [n.need && `${n.need} to buy`, n.bought && `${n.bought} bought`, n.have && `${n.have} at home`].filter(Boolean).join(', ');
+  return h('button', { class: `stock ${n.need ? '' : 'ready'}`, 'aria-label': `Ingredients for ${p.title}: ${words}`, onclick: () => ingredientCheck(p) }, n.need ? words : `✓ Have everything${n.bought ? ` (${words})` : ''}`);
+}
+
+/** What's at home, bought or still to buy for one planned meal. */
+function ingredientCheck(p, added) {
+  sheet(p.title, (close, paint) => {
+    const start = monday(day(p.date));
+    const mark = (key, value) => async () => {
+      if (!state.user) { close(); return signIn(); }
+      try {
+        await api('PUT', 'shopping/state', { start, key, state: value });
+        const fresh = (await api('GET', `week?start=${start}`)).plan.find((x) => x.id === p.id);
+        if (fresh?.ingredients) { p = fresh; paint(...view()); }
+        await draw(true);
+      } catch (e) { toast(e.message); }
+    };
+    const view = () => {
+      const n = counts(p.ingredients);
+      const part = (status, label, action) => n[status] > 0 && h('section', {}, h('h3', {}, `${label} (${n[status]})`), h('ul', { class: 'list' }, p.ingredients.filter((i) => i.status === status).map((i) => h('li', {}, h('span', { class: 'what' }, h('span', { class: 'txt' }, i.line)), state.user && action(i)))));
+      const small = (label, i, value) => btn(label, mark(i.key, value), 'quiet small', { 'aria-label': `${label}: ${i.line}` });
+      return [added && h('p', { role: 'status' }, 'Added to the week.'),
+        h('p', {}, n.need ? `You still need ${n.need} of ${p.ingredients.length} ingredients. They’re on the shopping list.` : 'You have everything for this one.'),
+        part('need', 'Still need', (i) => [small('Have it', i, 'skip'), small('Bought', i, 'checked')]), part('bought', 'Bought', (i) => small('Need it', i, 'need')), part('have', 'Already have', (i) => small('Need it', i, 'need')),
+        h('p', { class: 'small soft' }, 'The pantry knows what you have, not how much, so check there’s enough.'),
+        h('div', { class: 'row' }, btn('Done', close, 'main'), n.need > 0 && btn('Shopping list', () => { close(); state.start = start; if (location.hash === '#shopping') draw(); else location.hash = 'shopping'; }))];
+    };
+    return view();
+  });
+}
+
+function ateOut(meal) {
+  sheet('Ate out', (close) => {
+    const other = state.users.find((u) => u.id !== state.user.id);
+    const title = h('input', { placeholder: 'Thai place, pizza…', maxlength: 200 }), both = h('input', { type: 'checkbox' });
+    const kcal = h('input', { type: 'number', min: 0, max: 10000, inputmode: 'numeric' }), protein = h('input', { type: 'number', min: 0, max: 1000, inputmode: 'numeric' });
+    return form(async () => {
+      await api('POST', 'eaten', { ...meal, kind: 'out', title: title.value, both: both.checked, nutrition: kcal.value || protein.value ? { kcal: kcal.value || 0, protein: protein.value || 0 } : null });
+      close(); await draw(true);
+    }, field('Where or what', title, 'optional'), other && h('div', { class: 'chips' }, h('label', {}, both, `${other.name} too`)),
+    h('div', { class: 'grid2' }, field('Your calories', kcal, 'if known'), field('Your protein (g)', protein, 'if known')), h('button', { type: 'submit', class: 'btn main' }, 'Save'));
+  });
 }
 
 function planOptions(p) {
@@ -192,7 +245,13 @@ function pickMeal(date, slot, fixed) {
     const meal = h('select', {}, SLOTS.map(([v, l]) => h('option', { value: v }, l)));
     meal.value = slot;
     const top = h('div', { class: 'grid2' }, field('Day', when), field('Meal', meal));
-    const plan = async (body) => { await api('POST', 'plan', { date: when.value, slot: meal.value, ...body }); close(); toast('Added to the week'); await draw(true); };
+    const plan = async (body) => {
+      const { id } = await api('POST', 'plan', { date: when.value, slot: meal.value, ...body });
+      close();
+      const made = body.recipeId && (await api('GET', `week?start=${monday(day(when.value))}`)).plan.find((p) => p.id === id);
+      if (made?.ingredients?.length) ingredientCheck(made, true); else toast('Added to the week');
+      await draw(true);
+    };
     if (chosen) {
       const servings = h('input', { type: 'number', min: .5, max: 50, step: .5, value: chosen.servings, inputmode: 'decimal' });
       top.append(field('Servings', servings));
@@ -208,10 +267,13 @@ function pickMeal(date, slot, fixed) {
     };
     meal.addEventListener('change', fill);
     fill();
-    const title = h('input', { placeholder: 'Leftovers, dinner out…', required: true, maxlength: 200 });
+    const title = h('input', { placeholder: 'Leftovers, sandwiches…', required: true, maxlength: 200 });
     const kcal = h('input', { type: 'number', min: 0, max: 10000, inputmode: 'numeric' }), protein = h('input', { type: 'number', min: 0, max: 1000, inputmode: 'numeric' });
     const ate = h('input', { type: 'checkbox' });
-    return [top, search, found, h('details', {}, h('summary', {}, 'Something without a recipe'), form(async () => {
+    const notHome = h('div', { class: 'row' }, btn('I’m skipping this meal', async () => {
+      try { await api('POST', 'eaten', { date: when.value, slot: meal.value, kind: 'skipped' }); close(); await draw(true); } catch (e) { toast(e.message); }
+    }), btn('Ate out', () => { close(); ateOut({ date: when.value, slot: meal.value }); }));
+    return [top, notHome, search, found, h('details', {}, h('summary', {}, 'Something without a recipe'), form(async () => {
       if (!ate.checked) return plan({ title: title.value });
       await api('POST', 'eaten', { date: when.value, slot: meal.value, title: title.value, nutrition: kcal.value || protein.value ? { kcal: kcal.value || 0, protein: protein.value || 0 } : null });
       close(); toast('Recorded'); await draw(true);
@@ -225,19 +287,50 @@ async function drawIdeas() {
   const [{ picks, avoid }, { plan }] = await Promise.all([api('GET', `ideas?start=${state.start}`), api('GET', `week?start=${state.start}`)]);
   const group = ([slot, label]) => {
     const rows = picks.filter((p) => p.slot === slot);
-    return rows.length > 0 && h('section', {}, h('h2', {}, label), h('div', { class: 'cards' }, rows.map(({ recipeId, reasons }) => {
+    return rows.length > 0 && h('section', {}, h('h2', {}, label), h('div', { class: 'cards' }, rows.map(({ recipeId, reasons, addedBy }) => {
       const r = recipe(recipeId), on = plan.find((p) => p.recipeId === recipeId);
       if (!r) return null;
       return h('article', { class: 'card' }, h('button', { class: 'title', onclick: () => openRecipe(r.id) }, r.title), h('p', { class: 'why' }, `${reasons.join('. ')}.`), facts(r),
-        h('div', { class: 'foot' }, on ? h('span', { class: 'small' }, `✓ Planned for ${show(on.date, { weekday: 'long' })}`) : btn('Add to week', () => pickMeal(null, slot, r.id), 'main'), hearts(r)));
+        h('div', { class: 'foot' }, on ? h('span', { class: 'small' }, `✓ Planned for ${show(on.date, { weekday: 'long' })}`) : btn('Add to week', () => pickMeal(null, slot, r.id), 'main'), hearts(r),
+          addedBy && h('button', { class: 'icon', 'aria-label': `Take ${r.title} off the ideas`, title: 'Take off the ideas', onclick: () => edit(() => api('DELETE', 'ideas/link', { start: state.start, id: r.id })) }, '✕')));
     })));
   };
   return [weekHead('Ideas for the week'),
+    h('div', { class: 'row lead-row' }, btn('Add from recipe links', () => (state.user ? addLinks() : signIn()), 'main')),
     h('p', { class: 'lead' }, 'Picked from your recipes using what you’ve hearted, what’s in the pantry, and what you haven’t had lately.'),
-    [MEALS[2], MEALS[1], MEALS[0]].map(group),
+    [MEALS[2], MEALS[1], MEALS[0], ['snack', 'Snacks and extras']].map(group),
     h('section', { class: 'row' }, btn('Show different ideas', () => edit(() => api('POST', 'ideas/shuffle', { start: state.start }), 'New ideas'))),
     h('section', {}, h('h2', {}, 'Won’t eat'), h('p', { class: 'soft' }, avoid.length ? `Ideas skip: ${avoid.join(', ')}.` : 'Nothing listed, so every recipe can come up.'),
       btn('Change', () => (state.user ? editAvoid(avoid) : signIn()), 'quiet'))];
+}
+
+function addLinks() {
+  sheet('Add ideas from recipe links', (close, paint) => {
+    const links = h('textarea', { placeholder: 'https://…\nhttps://…', inputmode: 'url', autocapitalize: 'none', autofocus: true, required: true });
+    const start = state.start;
+    return form(async () => {
+      const urls = [...new Set(links.value.match(/https?:\/\/[^\s<>"]+/g) ?? [])];
+      if (!urls.length) throw new Error('Paste at least one link that starts with https://.');
+      if (urls.length > 10) throw new Error('Add up to 10 links at a time.');
+      const list = h('ul', { class: 'list' }), rows = urls.map((url) => {
+        const text = h('span', { class: 'txt' }, new URL(url).hostname.replace(/^www\./, ''), h('small', {}, 'Reading…'));
+        const li = h('li', {}, h('span', { class: 'what' }, text));
+        list.append(li);
+        return { url, li, say: (title, detail, action) => { text.replaceChildren(title, h('small', {}, detail)); if (action) li.append(action); } };
+      });
+      const done = btn('Done', close, 'main');
+      paint(h('div', { role: 'status' }, list), h('div', { class: 'row' }, done));
+      for (const { url, say } of rows) {
+        try {
+          const r = await api('POST', 'ideas/link', { start, url });
+          if (r.draft) say(r.draft.title, 'This page was hard to read, so check it before saving.', btn('Check it', () => { close(); editRecipe(r.draft, true, start); }, 'quiet small'));
+          else say(r.title, r.known ? 'You already had this one. It’s in the ideas now.' : 'Added to the ideas.', btn('View', () => { close(); openRecipe(r.id); }, 'quiet small'));
+        } catch (e) { say(new URL(url).hostname.replace(/^www\./, ''), e.message, btn('Paste it', () => { close(); importRecipe(url, start); }, 'quiet small')); }
+        await draw(true);
+      }
+    }, field('Recipe links', links, 'One per line.'), h('p', { class: 'small soft' }, 'Each one is cut down to the ingredients, a few short steps and nutrition, and goes on this week’s ideas. The link to the original is kept.'),
+    h('button', { type: 'submit', class: 'btn main' }, 'Add to ideas'));
+  });
 }
 
 function editAvoid(avoid) {
@@ -257,16 +350,28 @@ const love = (r) => Object.values(r.ratings).reduce((s, v) => s + v, 0);
 const matches = (r, q) => q.split(/\s+/).every((w) => [r.title, ...r.tags, ...r.ingredients].join(' ').toLowerCase().includes(w));
 async function drawRecipes() {
   const grid = h('div', { class: 'cards' });
+  const fans = (r) => state.users.filter((u) => r.liked[u.id]);
+  const mode = () => (state.fans === 'all' ? null : state.fans === 'both' ? state.users : state.users.filter((u) => u.id === state.fans));
+  const history = (r) => mode().map((u) => { // when each person hearted it, and how often they've had it
+    const had = r.had[u.id];
+    return h('p', { class: `stem p${who(u)} small` }, `${u.name} hearted it ${show(r.liked[u.id], { month: 'short', day: 'numeric', year: 'numeric' })}${had ? `. Had it ${had.times === 1 ? 'once' : `${had.times} times`}, last on ${show(had.last, { month: 'short', day: 'numeric' })}` : ''}`);
+  });
+  const newest = (r) => mode().map((u) => r.liked[u.id]).sort().at(-1);
+  const tabs = h('div', { class: 'row fans', role: 'group', 'aria-label': 'Show' });
   const fill = () => {
+    tabs.replaceChildren(...[['all', 'All recipes'], ...state.users.map((u) => [u.id, `${u.name}’s favorites`]), ['both', 'Both of you']].map(([id, label]) => {
+      const n = id === 'all' ? state.recipes.length : state.recipes.filter((r) => (id === 'both' ? fans(r).length === state.users.length : r.liked[id])).length;
+      return h('button', { class: `btn small ${state.fans === id ? 'chosen' : ''}`, 'aria-pressed': String(state.fans === id), onclick: () => { state.fans = id; fill(); } }, `${label} (${n})`);
+    }));
     const q = state.search.trim().toLowerCase();
-    const rows = state.recipes.filter((r) => !q || matches(r, q)).sort((a, b) => love(b) - love(a) || a.title.localeCompare(b.title));
-    grid.replaceChildren(...rows.map((r) => h('article', { class: 'card' }, h('button', { class: 'title', onclick: () => openRecipe(r.id) }, r.title), facts(r), h('div', { class: 'foot' }, hearts(r)))),
-      ...(rows.length ? [] : [h('p', { class: 'soft' }, 'No recipes match. Try an ingredient, such as fennel.')]));
+    const rows = state.recipes.filter((r) => (!q || matches(r, q)) && (!mode() || mode().every((u) => r.liked[u.id]))).sort((a, b) => (mode() ? newest(b).localeCompare(newest(a)) : 0) || love(b) - love(a) || a.title.localeCompare(b.title));
+    grid.replaceChildren(...rows.map((r) => h('article', { class: 'card' }, h('button', { class: 'title', onclick: () => openRecipe(r.id) }, r.title), facts(r), mode() && history(r), h('div', { class: 'foot' }, hearts(r)))),
+      ...(rows.length ? [] : [h('p', { class: 'soft' }, mode() && !q ? 'No favorites here yet. Tap a heart on any recipe to add one.' : 'No recipes match. Try an ingredient, such as fennel.')]));
   };
   fill();
   const guard = (run) => () => (state.user ? run() : signIn());
-  return [h('div', { class: 'head' }, h('h1', {}, 'Recipes'), btn('Import', guard(importRecipe)), btn('Add a recipe', guard(() => editRecipe({})), 'main')),
-    h('div', { class: 'inline' }, h('input', { class: 'search', type: 'search', value: state.search, placeholder: 'Search by name or ingredient', 'aria-label': 'Search recipes', oninput: (e) => { state.search = e.target.value; fill(); } })), grid];
+  return [h('div', { class: 'head' }, h('h1', {}, 'Recipes'), btn('Import', guard(() => importRecipe())), btn('Add a recipe', guard(() => editRecipe({})), 'main')),
+    h('div', { class: 'inline' }, h('input', { class: 'search', type: 'search', value: state.search, placeholder: 'Search by name or ingredient', 'aria-label': 'Search recipes', oninput: (e) => { state.search = e.target.value; fill(); } })), tabs, grid];
 }
 
 function openRecipe(id) {
@@ -280,20 +385,20 @@ function openRecipe(id) {
     h('div', { class: 'row' }, btn('Add to week', () => { close(); pickMeal(null, r.slots[0], r.id); }, 'main'), state.user && btn('Edit', () => { close(); editRecipe(r); }))].flat(9));
 }
 
-function importRecipe() {
+function importRecipe(from = '', ideaWeek) {
   sheet('Import a recipe', (close) => {
-    const url = h('input', { type: 'url', placeholder: 'https://', inputmode: 'url' });
+    const url = h('input', { type: 'url', placeholder: 'https://', inputmode: 'url', value: from });
     const text = h('textarea', { placeholder: 'Title\nIngredients\n1 can chickpeas\n…\nMethod\n…' });
     return form(async () => {
       if (!url.value.trim() && !text.value.trim()) throw new Error('Add a link or paste the recipe.');
       const { draft } = await api('POST', 'import', text.value.trim() ? { text: text.value } : { url: url.value });
       if (text.value.trim() && url.value.trim()) draft.sourceUrl = url.value.trim();
-      close(); editRecipe(draft, true);
+      close(); editRecipe(draft, true, ideaWeek);
     }, field('Link to a recipe', url), field('Or paste the recipe', text, 'For sites that block imports, such as NYT Cooking.'), h('button', { type: 'submit', class: 'btn main' }, 'Read it'));
   });
 }
 
-function editRecipe(r, imported) {
+function editRecipe(r, imported, ideaWeek) {
   sheet(r.id ? 'Edit recipe' : imported ? 'Check and save' : 'Add a recipe', (close) => {
     const input = (value, props = {}) => h('input', { value: value ?? '', ...props });
     const area = (value, props) => { const t = h('textarea', props); t.value = value; return t; };
@@ -311,7 +416,7 @@ function editRecipe(r, imported) {
       const typed = numbers.some(([, , i]) => i.value !== '');
       const body = { title: f.title.value, servings: f.servings.value, minutes: f.minutes.value || null, ingredients: rows(f.ingredients), steps: rows(f.steps), tags: f.tags.value.split(','), sourceUrl: f.sourceUrl.value, notes: f.notes.value,
         slots: slots.filter(([, , c]) => c.checked).map(([v]) => v), nutrition: typed ? Object.fromEntries(numbers.map(([n, , i]) => [n, i.value || 0])) : null };
-      await (r.id ? api('PUT', `recipes/${r.id}`, body) : api('POST', 'recipes', body));
+      await (r.id ? api('PUT', `recipes/${r.id}`, body) : api('POST', 'recipes', { ...body, ideaWeek }));
       close(); toast('Recipe saved'); await draw(true);
     }, field('Title', f.title), h('div', { class: 'grid2' }, field('Servings', f.servings), field('Minutes', f.minutes)),
     h('div', { class: 'chips' }, slots.map(([, l, c]) => h('label', {}, c, l))),

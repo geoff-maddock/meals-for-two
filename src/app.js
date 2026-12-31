@@ -3,10 +3,12 @@ import { checkPassword, makeLimiter, makeSession, readSession, SESSION_DAYS } fr
 import { AISLES, NUTRIENTS } from './foods.js';
 import { combine, estimateNutrition, itemKey, parseIngredient } from './ingredients.js';
 import { fromHtml, fromText } from './import.js';
-import { hash, suggest } from './ideas.js';
+import { simplify } from './simplify.js';
+import { hash, hasAvoided, suggest } from './ideas.js';
 import { STARTERS } from './starters.js';
 
 export const SLOTS = ['breakfast', 'lunch', 'dinner', 'snack'];
+const KINDS = ['ate', 'skipped', 'out'];
 const PLACES = ['fridge', 'freezer', 'pantry'];
 
 class Problem extends Error { constructor(status, message) { super(message); this.status = status; } }
@@ -53,19 +55,24 @@ export async function createApp({ db, config, fetchPage, limiter = makeLimiter()
     }
   }
 
-  const shape = (row, ratings, signedIn) => ({
+  const shape = (row, ratings, signedIn, liked, had) => ({
     id: row.id, title: row.title, sourceUrl: row.source_url, servings: row.servings, minutes: row.minutes,
     slots: JSON.parse(row.slots), tags: JSON.parse(row.tags), ingredients: JSON.parse(row.ingredients),
     // Other people's written instructions stay private to the household. The link is public.
     steps: row.source_url && !signedIn ? [] : JSON.parse(row.steps), stepsHidden: Boolean(row.source_url && !signedIn),
     notes: signedIn ? row.notes : '', nutrition: JSON.parse(row.nutrition ?? 'null'), nutritionFrom: row.nutrition_from,
     starter: Boolean(row.starter), addedBy: nameOf(row.added_by), ratings: ratings[row.id] ?? {},
+    liked: liked[row.id] ?? {}, had: had[row.id] ?? {},
   });
 
   async function recipes(signedIn = true) {
-    const ratings = {};
-    for (const r of await db.all('SELECT * FROM ratings')) (ratings[r.recipe_id] ??= {})[r.user] = r.value;
-    return (await db.all('SELECT * FROM recipes WHERE archived = 0 ORDER BY title COLLATE NOCASE')).map((r) => shape(r, ratings, signedIn));
+    const ratings = {}, liked = {}, had = {};
+    for (const r of await db.all('SELECT * FROM ratings')) {
+      (ratings[r.recipe_id] ??= {})[r.user] = r.value;
+      if (r.value > 0) (liked[r.recipe_id] ??= {})[r.user] = r.at.slice(0, 10);
+    }
+    if (signedIn) for (const e of await db.all("SELECT recipe_id, user, COUNT(*) AS times, MAX(date) AS last FROM eaten WHERE kind = 'ate' AND recipe_id IS NOT NULL GROUP BY recipe_id, user")) (had[e.recipe_id] ??= {})[e.user] = { times: e.times, last: e.last };
+    return (await db.all('SELECT * FROM recipes WHERE archived = 0 ORDER BY title COLLATE NOCASE')).map((r) => shape(r, ratings, signedIn, liked, had));
   }
   const recipeRow = async (id) => { const r = await db.get('SELECT * FROM recipes WHERE id = ? AND archived = 0', Number(id)); need(r, 'That recipe is gone.', 404); return r; };
 
@@ -84,25 +91,40 @@ export async function createApp({ db, config, fetchPage, limiter = makeLimiter()
     };
   }
 
+  // A meal everyone skipped or swapped for eating out needs no shopping, and doesn't count as having had it.
+  const STILL_ON = `(SELECT COUNT(DISTINCT e.user) FROM eaten e WHERE e.plan_id = p.id AND e.kind <> 'ate') < ${users.length}`;
+
+  /** For each planned recipe, whether each ingredient is at home, bought or still needed. */
+  async function ingredientChecks(start) {
+    const status = new Map((await shopping(start)).items.filter((i) => !i.id).map((i) => [i.key, i.status]));
+    const checks = new Map();
+    for (const p of await db.all(`SELECT p.id, r.ingredients FROM plan p JOIN recipes r ON r.id = p.recipe_id WHERE p.date BETWEEN ? AND ? AND ${STILL_ON}`, start, addDays(start, 6))) {
+      checks.set(p.id, JSON.parse(p.ingredients).map((line) => ({ line, key: itemKey(parseIngredient(line)) })).filter((i) => status.has(i.key)).map((i) => ({ ...i, status: status.get(i.key) })));
+    }
+    return checks;
+  }
+
   async function week(start, user) {
     const end = addDays(start, 6);
+    const checks = await ingredientChecks(start);
     const plan = (await db.all('SELECT * FROM plan WHERE date BETWEEN ? AND ? ORDER BY id', start, end))
-      .map((p) => ({ id: p.id, date: p.date, slot: p.slot, recipeId: p.recipe_id, title: p.title, servings: p.servings, addedBy: p.added_by }));
+      .map((p) => ({ id: p.id, date: p.date, slot: p.slot, recipeId: p.recipe_id, title: p.title, servings: p.servings, addedBy: p.added_by, ingredients: checks.get(p.id) ?? null }));
     // What each person ate is only shown to the household.
     const eaten = user ? (await db.all('SELECT * FROM eaten WHERE date BETWEEN ? AND ? ORDER BY id', start, end))
-      .map((e) => ({ id: e.id, user: e.user, date: e.date, slot: e.slot, planId: e.plan_id, title: e.title, servings: e.servings, nutrition: JSON.parse(e.nutrition ?? 'null') })) : [];
+      .map((e) => ({ id: e.id, user: e.user, date: e.date, slot: e.slot, planId: e.plan_id, title: e.title, servings: e.servings, kind: e.kind, nutrition: JSON.parse(e.nutrition ?? 'null') })) : [];
     return { start, plan, eaten };
   }
 
   async function shopping(start) {
     const plan = await db.all(`SELECT p.servings, r.servings AS makes, r.title, r.ingredients FROM plan p JOIN recipes r ON r.id = p.recipe_id
-      WHERE p.date BETWEEN ? AND ?`, start, addDays(start, 6));
+      WHERE p.date BETWEEN ? AND ? AND ${STILL_ON}`, start, addDays(start, 6));
     const items = combine(plan.flatMap((p) => JSON.parse(p.ingredients).map((line) => ({ line, scale: p.servings / p.makes, recipe: p.title }))));
     const pantry = new Map((await db.all('SELECT * FROM pantry')).map((p) => [p.key, p]));
     const states = new Map((await db.all('SELECT * FROM shop_state WHERE week = ?', start)).map((s) => [s.key, s.state]));
     const planned = items.map((i) => {
       const state = states.get(i.key), stocked = pantry.has(i.key) && !pantry.get(i.key).low;
-      return { ...i, checked: state === 'checked', have: state !== 'checked' && state !== 'need' && (stocked || state === 'skip') };
+      const checked = state === 'checked', have = !checked && state !== 'need' && (stocked || state === 'skip');
+      return { ...i, checked, have, status: checked || (have && state === 'bought') ? 'bought' : have ? 'have' : 'need' };
     });
     const extras = (await db.all('SELECT * FROM shop_extra ORDER BY id')).map((e) => {
       const parsed = parseIngredient(e.name);
@@ -119,20 +141,47 @@ export async function createApp({ db, config, fetchPage, limiter = makeLimiter()
     if (!row || fresh) {
       const round = (row?.round ?? 0) + 1;
       const recent = new Map();
-      for (const p of await db.all('SELECT recipe_id, MAX(date) AS last FROM plan WHERE recipe_id IS NOT NULL AND date < ? GROUP BY recipe_id', start)) {
+      for (const p of await db.all(`SELECT p.recipe_id, MAX(p.date) AS last FROM plan p WHERE p.recipe_id IS NOT NULL AND p.date < ? AND ${STILL_ON} GROUP BY p.recipe_id`, start)) {
         recent.set(p.recipe_id, (Date.parse(start) - Date.parse(p.last)) / 864e5);
       }
+      // Meals someone added from a link stay on the list when the rest is shuffled.
+      const added = JSON.parse(row?.picks ?? '[]').filter((p) => p.addedBy);
       const picks = suggest({
-        recipes: all, users, recent, seed: hash(`${start}#${round}`),
+        recipes: all.filter((r) => !added.some((p) => p.recipeId === r.id)), users, recent, seed: hash(`${start}#${round}`),
         pantry: (await db.all('SELECT key FROM pantry WHERE low = 0')).map((p) => p.key),
         avoid: (await db.all('SELECT word FROM avoid')).map((a) => a.word),
       });
-      row = { picks: JSON.stringify(picks) };
+      row = { picks: JSON.stringify([...added, ...picks]) };
       await db.run('INSERT INTO ideas (week, picks, round, at) VALUES (?, ?, ?, ?) ON CONFLICT (week) DO UPDATE SET picks = excluded.picks, round = excluded.round, at = excluded.at',
         start, row.picks, round, stamp());
     }
     const known = new Set(all.map((r) => r.id));
     return { start, picks: JSON.parse(row.picks).filter((p) => known.has(p.recipeId)), avoid: await db.all('SELECT word FROM avoid ORDER BY word').then((a) => a.map((x) => x.word)) };
+  }
+
+  async function readLink(url) {
+    let html;
+    try { html = await fetchPage(url); } catch (e) { need(false, `Couldn’t open that page (${e.message.replace(/\.$/, '')}). Some sites, such as NYT Cooking, block this. Copy the recipe and paste it instead.`, 422); }
+    const draft = fromHtml(html, url);
+    need(draft, 'That page doesn’t include a recipe I can read. Copy the recipe and paste it instead.', 422);
+    return simplify(draft);
+  }
+
+  async function saveRecipe(body, user) {
+    const f = recipeFields(body), keys = Object.keys(f);
+    const { id } = await db.run(`INSERT INTO recipes (${keys.join(', ')}, added_by, updated_by, updated_at) VALUES (${keys.map(() => '?').join(', ')}, ?, ?, ?)`, ...Object.values(f), user, user, stamp());
+    await note(user, `added the recipe ${f.title}`);
+    return id;
+  }
+
+  /** Puts a recipe at the top of a week's ideas. */
+  async function addIdea(start, id, user) {
+    const { picks, avoid } = await ideas(start);
+    const r = (await recipes()).find((x) => x.id === id);
+    const reasons = [`${nameOf(user)} added it`];
+    if (hasAvoided(r, avoid)) reasons.push('It has something on your won’t-eat list');
+    const slot = r.slots.find((s) => s === 'dinner') ?? r.slots[0];
+    await db.run('UPDATE ideas SET picks = ? WHERE week = ?', JSON.stringify([{ slot, recipeId: id, reasons, addedBy: user }, ...picks.filter((p) => p.recipeId !== id)]), start);
   }
 
   const putPantry = (name, place, amount, user) => {
@@ -144,6 +193,12 @@ export async function createApp({ db, config, fetchPage, limiter = makeLimiter()
   const usualPlace = (aisle) => (['produce', 'meat', 'dairy'].includes(aisle) ? 'fridge' : aisle === 'frozen' ? 'freezer' : 'pantry');
   const pantryList = async () => (await db.all('SELECT * FROM pantry ORDER BY name COLLATE NOCASE')).map((p) => ({ key: p.key, name: p.name, place: p.place, amount: p.amount, low: Boolean(p.low), updatedBy: nameOf(p.updated_by) }));
 
+  const ideaWeek = (v) => {
+    const start = monday(v), today = stamp().slice(0, 10);
+    need(start >= addDays(today, -400) && start <= addDays(today, 60), 'Ideas only go two months ahead.');
+    return start;
+  };
+
   // Anyone may read. Every route marked `edit` needs a signed-in person.
   const routes = [
     ['GET', '/api/me', ({ user }) => ({ user: users.find((u) => u.id === user) ?? null, users })],
@@ -152,17 +207,14 @@ export async function createApp({ db, config, fetchPage, limiter = makeLimiter()
     ['GET', '/api/shopping', ({ query }) => shopping(monday(query.get('start')))],
     ['GET', '/api/pantry', async () => ({ items: await pantryList() })],
     ['GET', '/api/ideas', ({ query }) => {
-      const start = monday(query.get('start'));
-      const today = stamp().slice(0, 10);
-      need(start >= addDays(today, -400) && start <= addDays(today, 60), 'Ideas only go two months ahead.');
-      return ideas(start);
+      return ideas(ideaWeek(query.get('start')));
     }],
 
     ['edit GET', '/api/activity', async () => ({ activity: (await db.all('SELECT * FROM activity ORDER BY id DESC LIMIT 40')).map((a) => ({ user: a.user, text: a.text, at: a.at })) })],
     ['edit POST', '/api/recipes', async ({ body, user }) => {
-      const f = recipeFields(body), keys = Object.keys(f);
-      const { id } = await db.run(`INSERT INTO recipes (${keys.join(', ')}, added_by, updated_by, updated_at) VALUES (${keys.map(() => '?').join(', ')}, ?, ?, ?)`, ...Object.values(f), user, user, stamp());
-      await note(user, `added the recipe ${f.title}`);
+      const start = body.ideaWeek ? ideaWeek(body.ideaWeek) : null;
+      const id = await saveRecipe(body, user);
+      if (start) await addIdea(start, id, user);
       return { id };
     }],
     ['edit PUT', '/api/recipes/:id', async ({ id, body, user }) => {
@@ -188,15 +240,11 @@ export async function createApp({ db, config, fetchPage, limiter = makeLimiter()
       if (body.text) {
         const draft = fromText(text(body.text, 60_000, 'The recipe'));
         need(draft?.ingredients.length, 'I couldn’t find an ingredient list in that text. Put “Ingredients” on its own line above the list and try again.', 422);
-        return { draft };
+        return { draft: simplify(draft) };
       }
       const url = link(body.url);
       need(url, 'Add a link or paste the recipe.');
-      let html;
-      try { html = await fetchPage(url); } catch (e) { need(false, `Couldn’t open that page (${e.message.replace(/\.$/, '')}). Some sites, such as NYT Cooking, block this. Copy the recipe and paste it instead.`, 422); }
-      const draft = fromHtml(html, url);
-      need(draft, 'That page doesn’t include a recipe I can read. Copy the recipe and paste it instead.', 422);
-      return { draft };
+      return { draft: await readLink(url) };
     }],
 
     ['edit POST', '/api/plan', async ({ body, user }) => {
@@ -221,14 +269,33 @@ export async function createApp({ db, config, fetchPage, limiter = makeLimiter()
     ['edit POST', '/api/eaten', async ({ body, user }) => {
       const p = body.planId ? await db.get('SELECT * FROM plan WHERE id = ?', Number(body.planId)) : null;
       need(p || !body.planId, 'That meal is no longer on the plan.', 404);
-      if (p && await db.get('SELECT 1 AS x FROM eaten WHERE plan_id = ? AND user = ?', p.id, user)) return;
+      const kind = oneOf(body.kind ?? 'ate', KINDS, 'That'), day = p?.date ?? date(body.date), slot = p?.slot ?? oneOf(body.slot, SLOTS, 'That meal');
+      if (kind !== 'ate') {
+        const own = kind === 'out' ? nutritionOf(body.nutrition) : null;
+        const title = kind === 'out' ? text(body.title, 200, 'The place', false) || 'Ate out' : p?.title ?? 'Skipped';
+        const mark = async (who, nutrition) => {
+          await db.run(p ? 'DELETE FROM eaten WHERE user = ? AND plan_id = ?' : "DELETE FROM eaten WHERE user = ? AND plan_id IS NULL AND kind <> 'ate' AND date = ? AND slot = ?", who, ...(p ? [p.id] : [day, slot]));
+          await db.run('INSERT INTO eaten (user, date, slot, plan_id, title, servings, nutrition, at, kind, recipe_id) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)',
+            who, day, slot, p?.id ?? null, title, nutrition && JSON.stringify(nutrition), stamp(), kind, p?.recipe_id ?? null);
+        };
+        await mark(user, own);
+        // "Both of us" fills in the other person only where they haven't said anything themselves.
+        if (body.both) for (const u of users.filter((x) => x.id !== user)) {
+          const said = await (p ? db.get('SELECT 1 AS x FROM eaten WHERE user = ? AND plan_id = ?', u.id, p.id) : db.get('SELECT 1 AS x FROM eaten WHERE user = ? AND date = ? AND slot = ?', u.id, day, slot));
+          if (!said) await mark(u.id, null);
+        }
+        await note(user, `marked ${slot} on ${day} as ${kind === 'out' ? 'eating out' : 'skipped'}${body.both ? ' for both of you' : ''}`);
+        return;
+      }
+      if (p && await db.get("SELECT 1 AS x FROM eaten WHERE plan_id = ? AND user = ? AND kind = 'ate'", p.id, user)) return;
       const r = p?.recipe_id ? await db.get('SELECT nutrition FROM recipes WHERE id = ?', p.recipe_id) : null;
       const servings = number(body.servings ?? 1, 0.25, 20, 'Servings');
       const per = r ? JSON.parse(r.nutrition ?? 'null') : nutritionOf(body.nutrition);
       const total = per && Object.fromEntries(NUTRIENTS.map((n) => [n, Math.round(per[n] * servings)]));
       const title = p?.title ?? text(body.title, 200, 'The meal');
-      const { id } = await db.run('INSERT INTO eaten (user, date, slot, plan_id, title, servings, nutrition, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        user, p?.date ?? date(body.date), p?.slot ?? oneOf(body.slot, SLOTS, 'That meal'), p?.id ?? null, title, servings, total && JSON.stringify(total), stamp());
+      if (p) await db.run('DELETE FROM eaten WHERE plan_id = ? AND user = ?', p.id, user); // changing from skipped or out
+      const { id } = await db.run('INSERT INTO eaten (user, date, slot, plan_id, title, servings, nutrition, at, recipe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        user, day, slot, p?.id ?? null, title, servings, total && JSON.stringify(total), stamp(), p?.recipe_id ?? null);
       return { id };
     }],
     ['edit DELETE', '/api/eaten/:id', async ({ id, user }) => {
@@ -236,7 +303,23 @@ export async function createApp({ db, config, fetchPage, limiter = makeLimiter()
       need(changes, 'You can only change your own meals.', 403);
     }],
 
-    ['edit POST', '/api/ideas/shuffle', ({ body }) => ideas(monday(body.start), true)],
+    ['edit POST', '/api/ideas/shuffle', ({ body }) => ideas(ideaWeek(body.start), true)],
+    // One link becomes one recipe in the short form, on that week's ideas.
+    ['edit POST', '/api/ideas/link', async ({ body, user }) => {
+      const start = ideaWeek(body.start), url = link(body.url);
+      need(url, 'Add a link.');
+      const known = await db.get('SELECT id, title FROM recipes WHERE source_url = ? AND archived = 0', url);
+      if (known) { await addIdea(start, known.id, user); return { ...known, known: true }; }
+      const draft = await readLink(url);
+      if (draft.guessed) return { draft };
+      const id = await saveRecipe(draft, user);
+      await addIdea(start, id, user);
+      return { id, title: draft.title };
+    }],
+    ['edit DELETE', '/api/ideas/link', async ({ body }) => {
+      const start = ideaWeek(body.start), { picks } = await ideas(start);
+      await db.run('UPDATE ideas SET picks = ? WHERE week = ?', JSON.stringify(picks.filter((p) => p.recipeId !== Number(body.id))), start);
+    }],
     ['edit PUT', '/api/avoid', async ({ body, user }) => {
       const words = [...new Set(lines(body.words, 40, 'The list').map((w) => w.toLowerCase().slice(0, 40)))];
       await db.run('DELETE FROM avoid');
@@ -263,7 +346,8 @@ export async function createApp({ db, config, fetchPage, limiter = makeLimiter()
         const known = await db.get('SELECT place, amount FROM pantry WHERE key = ?', i.key);
         await putPantry(i.id ? parseIngredient(i.name).food?.name ?? i.name : i.name, known?.place ?? usualPlace(i.aisle), i.amount, user);
         if (i.id) await db.run('DELETE FROM shop_extra WHERE id = ?', i.id);
-        await db.run('DELETE FROM shop_state WHERE week = ? AND key = ?', start, i.key);
+        // Remembered, so the week's meals can say it was bought rather than already there.
+        await db.run("INSERT INTO shop_state (week, key, state, by) VALUES (?, ?, 'bought', ?) ON CONFLICT (week, key) DO UPDATE SET state = excluded.state, by = excluded.by", start, i.key, user);
       }
       if (bought.length) await note(user, `did the shopping (${bought.length} item${bought.length > 1 ? 's' : ''})`);
       return { moved: bought.length };

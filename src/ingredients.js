@@ -46,6 +46,9 @@ export function parseIngredient(line) {
     const range = /^\s*(?:-|–|—|to|or)\s*/i.exec(text);
     const second = range && readNumber(text.slice(range[0].length));
     if (second) { quantity = second.value; text = second.rest; } // buy enough for the top of a range
+  } else if (/^(?:(?:large|small|big|generous) )?(?:pinch|handful|dash|bunch)\b/i.test(text)) {
+    quantity = 1;
+    text = ` ${text.replace(/^(?:large|small|big|generous) /i, '')}`;
   } else if (/^an?\s/i.test(text)) {
     quantity = 1;
     text = text.replace(/^an?\s+/i, '');
@@ -56,7 +59,7 @@ export function parseIngredient(line) {
     packGrams = pack[1] * (GRAMS[packUnit] ?? 1);
     text = text.slice(pack[0].length);
   }
-  text = text.replace(/^\s*(?:heaping|scant|packed|small|large|medium|big|whole|generous)\s+(?=\S+\s)/i, (m) => (/small|large|medium/i.test(m) ? m : ''));
+  text = text.replace(/^\s*(?:heaping|heaped|level|scant|packed|small|large|medium|big|whole|generous)\s+(?=\S+\s)/i, (m) => (/small|large|medium/i.test(m) ? m : ''));
   const word = /^\s*([a-zA-Z]+\.?)(?=[\s,/(]|$)/.exec(text);
   const found = word && (word[1] === 'T' ? 'tbsp' : word[1].toLowerCase() === 'floz' ? 'floz' : unitOf(word[1]));
   // "1 head of garlic" has a unit; "2 leeks" does not.

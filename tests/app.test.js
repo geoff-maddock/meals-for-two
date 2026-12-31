@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../src/app.js';
 import { openDb } from '../src/db.js';
 import { hashPassword, makeLimiter, makeSession, readSession } from '../src/auth.js';
@@ -25,7 +29,7 @@ test('guests can look but every change needs a login', async () => {
   const { guest } = await open();
   for (const path of ['/api/me', '/api/recipes', `/api/week?start=${START}`, `/api/shopping?start=${START}`, '/api/pantry', `/api/ideas?start=${START}`]) assert.equal((await guest('GET', path)).status, 200, path);
   for (const [method, path] of [['POST', '/api/recipes'], ['PUT', '/api/recipes/1'], ['DELETE', '/api/recipes/1'], ['PUT', '/api/recipes/1/rating'], ['POST', '/api/import'], ['POST', '/api/estimate'],
-    ['POST', '/api/plan'], ['PATCH', '/api/plan/1'], ['DELETE', '/api/plan/1'], ['POST', '/api/eaten'], ['DELETE', '/api/eaten/1'], ['POST', '/api/ideas/shuffle'], ['PUT', '/api/avoid'],
+    ['POST', '/api/plan'], ['PATCH', '/api/plan/1'], ['DELETE', '/api/plan/1'], ['POST', '/api/eaten'], ['DELETE', '/api/eaten/1'], ['POST', '/api/ideas/shuffle'], ['POST', '/api/ideas/link'], ['DELETE', '/api/ideas/link'], ['PUT', '/api/avoid'],
     ['POST', '/api/shopping'], ['PATCH', '/api/shopping/1'], ['DELETE', '/api/shopping/1'], ['PUT', '/api/shopping/state'], ['POST', '/api/shopping/finish'], ['POST', '/api/pantry'], ['PATCH', '/api/pantry'],
     ['DELETE', '/api/pantry'], ['GET', '/api/activity']]) assert.equal((await guest(method, path)).status, 401, `${method} ${path}`);
 });
@@ -141,4 +145,94 @@ test('starter recipes read cleanly and have believable numbers', () => {
 test('recipe import only reaches the public web', () => {
   for (const a of ['127.0.0.1', '10.1.2.3', '192.168.1.1', '169.254.169.254', '172.20.0.1', '::1', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1', '0.0.0.0']) assert.equal(isPublicAddress(a), false, a);
   for (const a of ['8.8.8.8', '2606:4700::1111']) assert.equal(isPublicAddress(a), true, a);
+});
+
+test('a recipe link becomes a short recipe on the week’s ideas', async () => {
+  const recipe = { '@type': 'Recipe', name: 'Best Salmon Bowl Recipe', recipeYield: '2', recipeIngredient: ['2 salmon fillets ($9)', '1 cup rice'], recipeInstructions: ['Roast at 425°F for 12 minutes. Enjoy!'] };
+  let fetched = 0;
+  const { alex, sam } = await open({ fetchPage: async (url) => { fetched++; return url.includes('plain') ? '<h1>Beans</h1><p>Ingredients</p><p>1 can beans</p><p>1 onion</p><p>Method</p><p>Cook the beans gently.</p>' : `<script type="application/ld+json">${JSON.stringify(recipe)}</script>`; } });
+  const url = 'https://example.com/salmon';
+  const { id, title } = await alex('POST', '/api/ideas/link', { start: START, url });
+  assert.equal(title, 'Salmon Bowl');
+  const saved = (await alex('GET', '/api/recipes')).recipes.find((r) => r.id === id);
+  assert.deepEqual([saved.steps, saved.ingredients[0], saved.sourceUrl], [['Roast at 425°F for 12 minutes.'], '2 salmon fillets', url]);
+  assert.ok(saved.nutrition.protein > 30);
+  assert.equal((await sam('POST', '/api/ideas/link', { start: START, url })).known, true);
+  assert.equal(fetched, 1);
+  const { picks } = await sam('POST', '/api/ideas/shuffle', { start: START });
+  assert.equal(picks.filter((p) => p.recipeId === id).length, 1);
+  assert.equal(picks[0].recipeId, id);
+  assert.equal(picks.length, 10);
+  await alex('DELETE', '/api/ideas/link', { start: START, id });
+  assert.ok(!(await alex('GET', `/api/ideas?start=${START}`)).picks.some((p) => p.recipeId === id));
+
+  const guess = await alex('POST', '/api/ideas/link', { start: START, url: 'https://example.com/plain' });
+  assert.equal(guess.id, undefined);
+  const kept = await alex('POST', '/api/recipes', { ...guess.draft, ideaWeek: START });
+  assert.equal((await alex('GET', `/api/ideas?start=${START}`)).picks[0].recipeId, kept.id);
+});
+
+test('skipping and eating out are marked per person, and a meal nobody has needs no shopping', async () => {
+  const { alex, sam, guest } = await open();
+  const { id: recipeId } = await alex('POST', '/api/recipes', { title: 'Beans', servings: 2, ingredients: ['1 can white beans'], slots: ['dinner'], nutrition: { kcal: 300 } });
+  const { id: planId } = await alex('POST', '/api/plan', { date: START, slot: 'dinner', recipeId });
+  const marks = async () => (await alex('GET', `/api/week?start=${START}`)).eaten.map((e) => [e.user, e.kind, e.title, e.nutrition?.kcal ?? null]);
+  const toBuy = async () => (await alex('GET', `/api/shopping?start=${START}`)).items.length;
+  await alex('POST', '/api/eaten', { planId });
+  await alex('POST', '/api/eaten', { planId, kind: 'skipped' }); // changes the answer, doesn't add one
+  assert.deepEqual(await marks(), [['p1', 'skipped', 'Beans', null]]);
+  assert.equal(await toBuy(), 1);
+  await sam('POST', '/api/eaten', { planId, kind: 'out', title: 'Thai place', nutrition: { kcal: 700 }, both: true });
+  assert.deepEqual(await marks(), [['p1', 'skipped', 'Beans', null], ['p2', 'out', 'Thai place', 700]]);
+  assert.equal(await toBuy(), 0);
+  await alex('POST', '/api/eaten', { planId });
+  assert.equal(await toBuy(), 1);
+  await sam('POST', '/api/eaten', { date: START, slot: 'lunch', kind: 'out', both: true });
+  await sam('POST', '/api/eaten', { date: START, slot: 'lunch', kind: 'skipped' });
+  assert.deepEqual((await marks()).slice(-2), [['p1', 'out', 'Ate out', null], ['p2', 'skipped', 'Skipped', null]]);
+  assert.equal((await alex('POST', '/api/eaten', { planId, kind: 'nope' })).status, 400);
+  assert.deepEqual((await guest('GET', `/api/week?start=${START}`)).eaten, []);
+});
+
+test('a planned recipe shows what is at home, bought and still needed', async () => {
+  const { alex, sam } = await open();
+  await sam('POST', '/api/pantry', { name: 'olive oil' });
+  const { id: recipeId } = await alex('POST', '/api/recipes', { title: 'Beans', servings: 2, ingredients: ['1 can white beans', '4 cups kale', '1 tbsp olive oil', '1 cup water'], slots: ['dinner'] });
+  await alex('POST', '/api/plan', { date: START, slot: 'dinner', recipeId });
+  const check = async () => (await alex('GET', `/api/week?start=${START}`)).plan[0].ingredients.map((i) => i.status);
+  assert.deepEqual(await check(), ['need', 'need', 'have']);
+  await alex('PUT', '/api/shopping/state', { start: START, key: 'kale', state: 'checked' });
+  assert.deepEqual(await check(), ['need', 'bought', 'have']);
+  await alex('POST', '/api/shopping/finish', { start: START });
+  assert.deepEqual(await check(), ['need', 'bought', 'have']);
+  await alex('PATCH', '/api/pantry', { key: 'kale', low: true });
+  assert.deepEqual(await check(), ['need', 'need', 'have']);
+  await alex('PUT', '/api/shopping/state', { start: START, key: 'white bean', state: 'skip' });
+  assert.deepEqual(await check(), ['have', 'need', 'have']);
+});
+
+test('favorites keep the date and how often each person has had them', async () => {
+  const { alex, sam, guest } = await open();
+  const { id } = (await alex('GET', '/api/recipes')).recipes[0];
+  await alex('PUT', `/api/recipes/${id}/rating`, { value: 1 });
+  await sam('PUT', `/api/recipes/${id}/rating`, { value: -1 });
+  const { id: planId } = await alex('POST', '/api/plan', { date: START, slot: 'dinner', recipeId: id });
+  await alex('POST', '/api/eaten', { planId });
+  await sam('POST', '/api/eaten', { planId, kind: 'skipped' });
+  await alex('DELETE', `/api/plan/${planId}`);
+  const seen = async (as) => (await as('GET', '/api/recipes')).recipes.find((r) => r.id === id);
+  assert.deepEqual([(await seen(sam)).liked, (await seen(sam)).had], [{ p1: '2027-01-03' }, { p1: { times: 1, last: START } }]);
+  assert.deepEqual((await seen(guest)).had, {});
+});
+
+test('older databases are brought up to date without losing meals', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'meals-')), 'old.db');
+  const old = new DatabaseSync(path);
+  old.exec(`CREATE TABLE eaten (id INTEGER PRIMARY KEY, user TEXT NOT NULL, date TEXT NOT NULL, slot TEXT NOT NULL, plan_id INTEGER, title TEXT NOT NULL, servings REAL NOT NULL, nutrition TEXT, at TEXT NOT NULL);
+    INSERT INTO eaten VALUES (1, 'p1', '2026-12-30', 'dinner', NULL, 'Soup', 1, NULL, 'x')`);
+  old.close();
+  for (let i = 0; i < 2; i++) openDb(path).close();
+  const now = new DatabaseSync(path);
+  assert.deepEqual({ ...now.prepare('SELECT title, kind, recipe_id FROM eaten').get() }, { title: 'Soup', kind: 'ate', recipe_id: null });
+  now.close();
 });

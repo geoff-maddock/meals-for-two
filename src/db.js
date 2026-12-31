@@ -6,6 +6,11 @@ export function openDb(path) {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
   db.exec(SCHEMA);
+  // Databases made before skipped meals and favorites were added.
+  if (!db.prepare('PRAGMA table_info(eaten)').all().some((c) => c.name === 'kind')) {
+    db.exec(`BEGIN; ALTER TABLE eaten ADD COLUMN kind TEXT NOT NULL DEFAULT 'ate'; ALTER TABLE eaten ADD COLUMN recipe_id INTEGER;
+      UPDATE eaten SET recipe_id = (SELECT recipe_id FROM plan WHERE plan.id = eaten.plan_id); COMMIT;`);
+  }
   return {
     all: async (sql, ...args) => db.prepare(sql).all(...args),
     get: async (sql, ...args) => db.prepare(sql).get(...args) ?? null,

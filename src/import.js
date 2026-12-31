@@ -29,7 +29,7 @@ export function minutesFrom(iso) {
   return ((+m[1] || 0) * 1440 + (+m[2] || 0) * 60 + (+m[3] || 0)) || null;
 }
 
-const firstNumber = (v) => { const m = /\d+(\.\d+)?/.exec(String(v ?? '')); return m ? Number(m[0]) : null; };
+const firstNumber = (v) => { const m = /\d+(\.\d+)?/.exec(String(v ?? '').replace(/(\d),(?=\d{3})/g, '$1')); return m ? Math.round(Number(m[0])) : null; };
 
 const steps = (value) => list(value).flatMap((s) => {
   if (typeof s === 'string') return s.split(/\n+/).map(plain);
@@ -54,11 +54,26 @@ export function fromHtml(html, url) {
       title: plain(r.name) || 'Imported recipe', sourceUrl: url,
       servings: list(r.recipeYield).map(firstNumber).find(Boolean) ?? 4,
       minutes: minutesFrom(r.totalTime) ?? ((minutesFrom(r.prepTime) ?? 0) + (minutesFrom(r.cookTime) ?? 0) || null),
-      ingredients, steps: steps(r.recipeInstructions),
+      category: list(r.recipeCategory).map(plain).join(' '), ingredients, steps: steps(r.recipeInstructions),
       nutrition: nutrition.kcal && nutrition.protein !== null ? nutrition : null,
     };
   }
-  return null;
+  return fromMarkup(html, url);
+}
+
+// Pages without recipe data for search engines: look for the older inline markup, then for plain headings.
+function fromMarkup(html, url) {
+  const title = plain(/<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(html)?.[1] ?? /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1]) || 'Imported recipe';
+  const marked = (name) => [...html.matchAll(new RegExp(`<(\\w+)[^>]*itemprop=["'][^"']*\\b${name}\\b[^"']*["'][^>]*>([\\s\\S]*?)</\\1>`, 'gi'))].map((m) => m[2]);
+  const items = marked('(?:recipeIngredient|ingredients)').map(plain).filter(Boolean);
+  const asText = (part) => part.replace(/<(script|style|nav|footer|svg|noscript|form)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ').replace(/\s+/g, ' ').replace(/<\/?(?:p|li|ul|ol|div|h\d|br|tr|section|article)\b[^>]*>/gi, '\n');
+  const read = items.length > 1
+    ? { title, sourceUrl: url, servings: 4, minutes: null, ingredients: items, steps: marked('recipeInstructions').flatMap((s) => asText(s).split('\n')).map(plain).filter(Boolean), nutrition: null }
+    : fromText(`${title}\n${asText(html)}`);
+  // This is a guess, so it has to look like a recipe, and the person checks it before it's saved.
+  const amounts = read?.ingredients.filter((l) => l.length < 160 && /^[\d¼½¾⅓⅔⅛]/.test(l)).length ?? 0;
+  if (amounts < 2 || !read.steps.length) return null;
+  return { ...read, sourceUrl: url, steps: read.steps.filter((s) => s.length > 15).slice(0, 15), ingredients: read.ingredients.filter((l) => l.length < 160).slice(0, 40), guessed: true };
 }
 
 const INGREDIENTS = /^(?:ingredients?|what you(?:'|’)ll need)\b[^a-z]*$/i;
