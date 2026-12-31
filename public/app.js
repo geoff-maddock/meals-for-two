@@ -214,7 +214,9 @@ async function drawWeek() {
   return [weekHead('The week', h('div', { class: 'also' }, h('a', { class: 'btn', href: '#calendar' }, 'Calendar'), h('a', { class: 'btn', href: '#nutrition' }, 'Nutrition'))),
     !plan.length && h('div', { class: 'empty' }, h('h2', {}, 'Nothing planned yet'), h('p', {}, 'Start from this week’s ideas, or add meals to the days below.'), h('a', { class: 'btn main', href: '#ideas' }, 'See ideas')),
     averages.length > 0 && h('p', { class: 'totals averages' }, averages.map(([u, t, n, unknown]) => h('span', { class: `stem p${who(u)}` }, `${u.name}, daily average over ${n} day${n > 1 ? 's' : ''}: ${line(t)}${unknown ? ', not counting meals without calories' : ''}`))),
-    h('div', {}, days.map((d) => h('div', { class: `day ${d === today ? 'today' : ''}` },
+    h('div', { class: 'jump', role: 'group', 'aria-label': 'Jump to a day' }, days.map((d) => h('button', { class: d === today ? 'now' : '', 'aria-label': `Go to ${show(d, { weekday: 'long' })}`, onclick: () => $(`day-${d}`).scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }) },
+      show(d, { weekday: 'short' }), h('b', { class: 'num' }, Number(d.slice(8)))))),
+    h('div', {}, days.map((d) => h('div', { id: `day-${d}`, class: `day ${d === today ? 'today' : ''}` },
       h('button', { class: 'date', 'aria-label': `Add a meal or plans on ${show(d, { weekday: 'long', month: 'long', day: 'numeric' })}`, onclick: () => openDay(d) }, h('b', {}, show(d, { weekday: 'long' })), h('span', { class: 'soft num' }, show(d, { month: 'short', day: 'numeric' })), h('span', { class: 'plus', 'aria-hidden': 'true' }, '+')),
       h('div', { class: 'slots' }, SLOTS.map(([slot, label]) => {
         const planned = plan.filter((p) => p.date === d && p.slot === slot), others = loose(d, slot), away = busy.filter((b) => b.first <= d && b.last >= d && b.slots.includes(slot));
@@ -318,7 +320,7 @@ function editBusy(b) {
       const body = { kind: kind.value, title: title.value, first: first.value, last: last.value, slots: ticked(slots), who: ticked(people) };
       await (b.id ? api('PUT', `busy/${b.id}`, body) : api('POST', 'busy', body));
       close(); toast('Saved'); await draw(true);
-    }, h('div', { class: 'grid2' }, field('Kind', kind), field('What', title, 'optional')), h('div', { class: 'grid2' }, field('First day', first), field('Last day', last)),
+    }, h('div', { class: 'grid2' }, field('Kind', kind), field('What', title, 'optional')), h('div', { class: 'grid2 dates' }, field('First day', first), field('Last day', last)),
     h('h3', {}, 'Which meals'), boxes(slots), h('h3', {}, 'Who'), boxes(people),
     h('p', { class: 'small soft' }, 'If it covers both of you, those meals come off the shopping list.'),
     h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn main' }, 'Save'), b.id && btn('Remove', () => { close(); edit(() => api('DELETE', `busy/${b.id}`), 'Removed'); }, 'bad')));
@@ -353,7 +355,7 @@ async function drawCalendar() {
       const meals = plan.filter((p) => p.date === d), plans = busy.filter((b) => b.first <= d && b.last >= d), dinner = meals.filter((p) => p.slot === 'dinner');
       return h('button', { class: `cell ${d.slice(0, 7) === state.month.slice(0, 7) ? '' : 'faded'} ${d === now ? 'now' : ''}`, onclick: () => openDay(d),
         'aria-label': [show(d, { weekday: 'long', month: 'long', day: 'numeric' }), ...plans.map((b) => `${b.title}, ${names(b.who)}`), meals.length ? `${meals.length} planned` : 'nothing planned'].join('. ') },
-      h('span', { class: 'n num' }, Number(d.slice(8))), plans.map((b) => h('span', { class: `bar ${b.who.length === state.users.length ? 'both' : `p${who({ id: b.who[0] })}`}` }, h('span', {}, b.title))),
+      h('span', { class: 'n num' }, Number(d.slice(8))), plans.map((b) => h('span', { class: `mark ${b.who.length === state.users.length ? 'both' : `p${who({ id: b.who[0] })}`}` }, h('span', {}, b.title))),
       dinner.slice(0, 2).map((p) => h('span', { class: 'dish' }, p.title)), meals.length > 0 && h('span', { class: 'dots' }, MEALS.map(([s]) => h('i', { class: meals.some((p) => p.slot === s) ? 'on' : '' }))));
     })),
     state.user && h('section', {}, h('h2', {}, 'Coming up'), ahead.length ? h('ul', { class: 'list' }, ahead.map((b) => h('li', {}, h('span', { class: 'what' }, h('span', { class: 'txt' }, b.title, h('small', {}, `${span(b)}, ${mealsOf(b)}. ${names(b.who)}`))), btn('Edit', () => editBusy(b), 'quiet small', { 'aria-label': `Edit ${b.title}` })))) : h('p', { class: 'soft' }, 'No reservations, trips or other plans yet. Tap a date to add one.')),

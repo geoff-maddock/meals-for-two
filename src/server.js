@@ -23,7 +23,7 @@ if (!existsSync(configPath)) {
 mkdirSync(join(root, 'data'), { recursive: true });
 const app = await createApp({ db: openDb(dbPath), config: JSON.parse(readFileSync(configPath, 'utf8')), auth, limiter: auth.makeLimiter(), photos: filePhotos(join(dirname(dbPath), 'photos')), fetchPage });
 
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const SAFE = {
   'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
