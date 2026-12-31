@@ -16,7 +16,8 @@
 - **Zero servings means leftovers.** The meal counts toward nutrition and adds nothing to the shopping list.
 - **Plans on the calendar are only shown to signed-in people**, since they say when nobody is home.
 - **Each build goes in its own folder**, so a browser never mixes files from two versions.
-- **A meal both people skipped, replaced by eating out or have other plans for drops off the shopping list.** If only one skips, the amounts stay, since there may be leftovers. Change the servings to cook less.
+- **Skipping, fending for yourself and eating out belong to a time, not a dish.** They're kept as one row per person, day and meal with no `plan_id`, so they still hold if the plan changes. Only skipping a single dish of several is tied to that dish.
+- **A meal both people skipped, replaced by fending or eating out, or have other plans for drops off the shopping list.** If only one skips, the amounts stay, since there may be leftovers. Change the servings to cook less.
 
 ## Layout
 

@@ -36,10 +36,11 @@ export function weekFor({ dates, plan, eaten, busy, recipes }) {
     let known = 0;
     for (const slot of [...MAIN, 'snack']) {
       const rows = eaten.filter((e) => e.date === date && e.slot === slot), marked = new Set(rows.map((e) => e.planId));
-      const elsewhere = rows.some((e) => e.kind === 'out') || busy.some((b) => b.first <= date && b.last >= date && b.slots.includes(slot));
+      const elsewhere = rows.some((e) => e.kind === 'out' || e.kind === 'own') || busy.some((b) => b.first <= date && b.last >= date && b.slots.includes(slot));
+      const skipped = rows.some((e) => e.kind === 'skipped' && !e.planId); // the whole meal, not one dish
       const items = [
         ...rows.filter((e) => e.kind !== 'skipped').map((e) => ({ recipe: e.kind === 'ate' ? recipes.get(e.recipeId) : null, servings: e.servings, nutrition: e.nutrition })),
-        ...(elsewhere ? [] : plan.filter((p) => p.date === date && p.slot === slot && !marked.has(p.id)).map((p) => ({ recipe: recipes.get(p.recipeId), servings: 1, nutrition: recipes.get(p.recipeId)?.nutrition }))),
+        ...(elsewhere || skipped ? [] : plan.filter((p) => p.date === date && p.slot === slot && !marked.has(p.id)).map((p) => ({ recipe: recipes.get(p.recipeId), servings: 1, nutrition: recipes.get(p.recipeId)?.nutrition }))),
       ];
       let fish = 0;
       for (const { recipe, servings, nutrition } of items) {

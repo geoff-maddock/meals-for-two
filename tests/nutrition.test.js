@@ -44,3 +44,11 @@ test('tips name the gap, the lowest day and foods you already have first', () =>
   assert.deepEqual(run({ week: week({ plan: meals(2) }) }), []);
   assert.deepEqual(run({ week: week({ plan: meals(7, 2) }), goals: { ...GOALS, fiber: 18, produce: 4 } }), []);
 });
+
+test('fending for yourself counts like eating out, and skipping a whole meal leaves out its dishes', () => {
+  const plan = meals(3), row = { date: dates[0], slot: 'dinner', planId: null, servings: 1, nutrition: null };
+  assert.equal(week({ plan, eaten: [{ ...row, kind: 'own' }] }).counted, 2);
+  assert.equal(week({ plan, eaten: [{ ...row, kind: 'own', nutrition: { kcal: 600, protein: 25, fiber: 0 } }] }).days[0].protein, 45);
+  const skipped = week({ plan, eaten: [{ ...row, kind: 'skipped' }] }).days[0];
+  assert.deepEqual([skipped.protein, skipped.full], [20, true]);
+});

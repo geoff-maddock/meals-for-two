@@ -31,7 +31,7 @@ test('guests can look but every change needs a login', async () => {
   const { guest } = await open();
   for (const path of ['/api/me', '/api/recipes', `/api/week?start=${START}`, `/api/shopping?start=${START}`, '/api/pantry', `/api/ideas?start=${START}`]) assert.equal((await guest('GET', path)).status, 200, path);
   for (const [method, path] of [['POST', '/api/recipes'], ['PUT', '/api/recipes/1'], ['DELETE', '/api/recipes/1'], ['PUT', '/api/recipes/1/rating'], ['PUT', '/api/recipes/1/photo'], ['GET', `/api/photo/${'a'.repeat(24)}`], ['POST', '/api/import'], ['POST', '/api/estimate'],
-    ['POST', '/api/plan'], ['PATCH', '/api/plan/1'], ['POST', '/api/busy'], ['PUT', '/api/busy/1'], ['DELETE', '/api/busy/1'], ['POST', '/api/eaten/all'], ['PUT', '/api/goals'], ['GET', '/api/nutrition'], ['DELETE', '/api/plan/1'], ['POST', '/api/eaten'], ['DELETE', '/api/eaten/1'], ['POST', '/api/ideas/shuffle'], ['POST', '/api/ideas/link'], ['DELETE', '/api/ideas/link'], ['PUT', '/api/avoid'],
+    ['POST', '/api/plan'], ['PATCH', '/api/plan/1'], ['POST', '/api/busy'], ['PUT', '/api/busy/1'], ['DELETE', '/api/busy/1'], ['POST', '/api/eaten/all'], ['POST', '/api/eaten/away'], ['PUT', '/api/goals'], ['GET', '/api/nutrition'], ['DELETE', '/api/plan/1'], ['POST', '/api/eaten'], ['DELETE', '/api/eaten/1'], ['POST', '/api/ideas/shuffle'], ['POST', '/api/ideas/link'], ['DELETE', '/api/ideas/link'], ['PUT', '/api/avoid'],
     ['POST', '/api/shopping'], ['PATCH', '/api/shopping/1'], ['DELETE', '/api/shopping/1'], ['PUT', '/api/shopping/state'], ['POST', '/api/shopping/finish'], ['POST', '/api/pantry'], ['PATCH', '/api/pantry'],
     ['DELETE', '/api/pantry'], ['GET', '/api/activity']]) assert.equal((await guest(method, path)).status, 401, `${method} ${path}`);
 });
@@ -317,4 +317,37 @@ test('nutrition is per person, with goals each person sets for themselves', asyn
   const { people } = await sam('GET', `/api/nutrition?start=${START}`);
   assert.deepEqual(people.map((p) => [p.goals.protein, p.goals.own, p.counted]), [[110, true, 1], [50, false, 0]]);
   assert.equal((await alex('PUT', '/api/goals', { protein: 5, fiber: 30 })).status, 400);
+});
+
+test('whole meals and days can be skipped, fended for or eaten out, with what was eaten', async () => {
+  const { alex, sam } = await open();
+  const dish = async (slot, title) => { const { id: recipeId } = await alex('POST', '/api/recipes', { title, servings: 2, slots: [slot], ingredients: [`1 can ${title}`], steps: ['Cook.'] }); return (await alex('POST', '/api/plan', { date: START, slot, recipeId })).id; };
+  const main = await dish('dinner', 'chickpeas'), side = await dish('dinner', 'corn');
+  const week = async () => (await alex('GET', `/api/week?start=${START}`)), rows = async (user) => (await week()).eaten.filter((e) => e.user === user).map((e) => [e.slot, e.kind, e.title, e.food, e.nutrition?.kcal ?? null, e.planId]);
+  const away = (who, body) => who('POST', '/api/eaten/away', { date: START, ...body });
+  const toBuy = async () => (await alex('GET', `/api/shopping?start=${START}`)).items.length;
+  assert.equal(await toBuy(), 2);
+
+  assert.equal((await away(alex, { slots: ['breakfast', 'lunch', 'dinner'], kind: 'own' })).status, 200);
+  assert.deepEqual(await rows('p1'), ['breakfast', 'lunch', 'dinner'].map((s) => [s, 'own', 'Fend for myself', null, null, null]));
+  assert.equal(await toBuy(), 2, 'one person is still eating');
+  await away(alex, { slots: ['dinner'], kind: 'out', title: 'Thai place', food: 'Pad see ew', nutrition: { kcal: 700 }, both: true });
+  assert.deepEqual((await rows('p1')).at(-1), ['dinner', 'out', 'Thai place', 'Pad see ew', 700, null]);
+  assert.deepEqual(await rows('p2'), [['dinner', 'out', 'Thai place', null, null, null]], 'the other person gets the place, not the food');
+  assert.equal(await toBuy(), 0);
+
+  await sam('POST', '/api/eaten', { planId: main }); // home after all, for one dish
+  assert.deepEqual((await rows('p2')).map((r) => r[1]), ['ate']);
+  await away(alex, { slots: ['dinner'], kind: 'skipped', food: 'ignored', both: true });
+  assert.deepEqual((await rows('p1')).at(-1), ['dinner', 'skipped', 'Skipped', null, null, null]);
+  assert.deepEqual((await rows('p2')).map((r) => r[1]), ['ate'], 'their own answer stays');
+
+  assert.equal((await away(alex, { slots: [], kind: 'own' })).status, 400);
+  assert.equal((await away(alex, { slots: ['lunch'], kind: 'ate' })).status, 400);
+  assert.equal((await away(alex, { slots: ['lunch', 'dinner'], kind: 'own', food: 'Soup' })).status, 400);
+
+  // Skipping one dish of several goes when the dish does, and doesn't turn into skipping the meal.
+  await sam('POST', '/api/eaten', { planId: side, kind: 'skipped' });
+  await alex('PATCH', `/api/plan/${side}`, { slot: 'lunch' });
+  assert.deepEqual((await rows('p2')).map((r) => r[1]), ['ate']);
 });
