@@ -6,17 +6,18 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../src/app.js';
 import { openDb } from '../src/db.js';
-import { hashPassword, makeLimiter, makeSession, readSession } from '../src/auth.js';
+import * as auth from '../src/auth.js';
 import { isPublicAddress } from '../src/fetch-page.js';
 import { STARTERS } from '../src/starters.js';
 import { estimateNutrition, parseIngredient } from '../src/ingredients.js';
 
+const { hashPassword, makeLimiter, makeSession, readSession } = auth;
 const START = '2027-01-04';
 const config = { secret: 'test-secret', users: [{ id: 'p1', name: 'Alex', password: hashPassword('alex-test') }, { id: 'p2', name: 'Sam', password: hashPassword('sam-test') }] };
 
 async function open(extra = {}) {
   const db = openDb(':memory:');
-  const app = await createApp({ db, config, fetchPage: async () => { throw new Error('offline'); }, now: () => new Date('2027-01-03T12:00:00Z'), ...extra });
+  const app = await createApp({ db, config, auth, limiter: makeLimiter(), fetchPage: async () => { throw new Error('offline'); }, now: () => new Date('2027-01-03T12:00:00Z'), ...extra });
   const client = (cookie = '') => async (method, path, body, headers = { 'content-type': 'application/json' }) => {
     const res = await app(new Request(`http://localhost${path}`, { method, headers: { ...headers, cookie }, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) }), { ip: '1.1.1.1' });
     return { status: res.status, cookie: res.headers.get('set-cookie'), ...(await res.json()) };

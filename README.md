@@ -20,7 +20,16 @@ npm test
 
 `npm run setup` can be run again to change a name or password. Restart the app afterwards.
 
-## Who can see and change what
+## Put it online
+
+The same app also runs on GitHub Pages with no server. Pushing to `main` publishes it. The household's data lives in a second, **private** GitHub repository, as one JSON file, and `npm run online` connects the two: it asks for a fine-grained GitHub key limited to that repository, locks it with each person's password, and publishes the locked copy as `public/key.json`.
+
+- Visitors see the starter recipes. The plan, pantry, shopping list, your own recipes and what each person ate need a password.
+- **This is light protection.** The locked key is public, so someone determined could guess a short password and then read or change the meal data. They would reach nothing else, as long as the key is limited to that one repository. Deleting the key on GitHub shuts everyone out.
+- A job in the data repository reads recipe links, which takes up to a minute.
+- The online copy and one run with `npm start` don't share data. `node scripts/export.js out.json` writes the local data in the online format.
+
+## Who can see and change what when you run it yourself
 
 Anyone who can open the app can look at the plan, recipes, shopping list and pantry. Changing anything needs one of the two passwords, checked on the server. What each person ate, recipe notes, recent changes, and the copied method of imported recipes are only shown after signing in.
 

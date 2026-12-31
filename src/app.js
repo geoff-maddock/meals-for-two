@@ -1,5 +1,4 @@
 // The whole API as one function from Request to Response, with storage and page fetching passed in.
-import { checkPassword, makeLimiter, makeSession, readSession, SESSION_DAYS } from './auth.js';
 import { AISLES, NUTRIENTS } from './foods.js';
 import { combine, estimateNutrition, itemKey, parseIngredient } from './ingredients.js';
 import { fromHtml, fromText } from './import.js';
@@ -41,7 +40,11 @@ const link = (v) => {
   return url.href;
 };
 
-export async function createApp({ db, config, fetchPage, limiter = makeLimiter(), now = () => new Date() }) {
+/**
+ * On a server, `auth` and `limiter` check passwords and cookies. In the browser version neither is given,
+ * and the caller says who is signed in.
+ */
+export async function createApp({ db, config, auth, limiter, fetchPage, readRecipe = async (url) => fromHtml(await fetchPage(url), url), now = () => new Date() }) {
   const users = config.users.map(({ id, name }) => ({ id, name }));
   const nameOf = (id) => users.find((u) => u.id === id)?.name ?? null;
   const stamp = () => now().toISOString();
@@ -160,9 +163,8 @@ export async function createApp({ db, config, fetchPage, limiter = makeLimiter()
   }
 
   async function readLink(url) {
-    let html;
-    try { html = await fetchPage(url); } catch (e) { need(false, `Couldn’t open that page (${e.message.replace(/\.$/, '')}). Some sites, such as NYT Cooking, block this. Copy the recipe and paste it instead.`, 422); }
-    const draft = fromHtml(html, url);
+    let draft;
+    try { draft = await readRecipe(url); } catch (e) { need(false, `Couldn’t open that page (${e.message.replace(/\.$/, '')}). Some sites, such as NYT Cooking, block this. Copy the recipe and paste it instead.`, 422); }
     need(draft, 'That page doesn’t include a recipe I can read. Copy the recipe and paste it instead.', 422);
     return simplify(draft);
   }
@@ -374,11 +376,11 @@ export async function createApp({ db, config, fetchPage, limiter = makeLimiter()
   const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data ?? { ok: true }), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers } });
   const cookie = (value, age, secure) => `meals=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? '; Secure' : ''}`;
 
-  return async function handle(request, { ip = 'unknown', secure = false } = {}) {
+  return async function handle(request, { ip = 'unknown', secure = false, as = null } = {}) {
     try {
       const url = new URL(request.url);
       const token = /(?:^|;\s*)meals=([^;]+)/.exec(request.headers.get('cookie') ?? '')?.[1];
-      const session = readSession(token, config.secret);
+      const session = auth ? auth.readSession(token, config.secret) : as;
       const user = users.some((u) => u.id === session) ? session : null;
 
       let body = {};
@@ -391,15 +393,15 @@ export async function createApp({ db, config, fetchPage, limiter = makeLimiter()
         need(body && typeof body === 'object' && !Array.isArray(body), 'That isn’t valid JSON.');
       }
 
-      if (request.method === 'POST' && url.pathname === '/api/login') {
+      if (auth && request.method === 'POST' && url.pathname === '/api/login') {
         need(!limiter.blocked(ip), 'Too many tries. Wait 15 minutes and try again.', 429);
         const password = text(body.password, 200, 'The password');
-        const match = config.users.find((u) => checkPassword(password, u.password));
+        const match = config.users.find((u) => auth.checkPassword(password, u.password));
         if (!match) { limiter.fail(ip); need(false, 'That password didn’t match.', 401); }
         limiter.clear(ip);
-        return json({ user: { id: match.id, name: match.name } }, 200, { 'set-cookie': cookie(makeSession(match.id, config.secret), SESSION_DAYS * 86400, secure) });
+        return json({ user: { id: match.id, name: match.name } }, 200, { 'set-cookie': cookie(auth.makeSession(match.id, config.secret), auth.SESSION_DAYS * 86400, secure) });
       }
-      if (request.method === 'POST' && url.pathname === '/api/logout') return json(null, 200, { 'set-cookie': cookie('', 0, secure) });
+      if (auth && request.method === 'POST' && url.pathname === '/api/logout') return json(null, 200, { 'set-cookie': cookie('', 0, secure) });
 
       const here = routes.filter((r) => r.pattern.test(url.pathname));
       need(here.length, 'Nothing here.', 404);

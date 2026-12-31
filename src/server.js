@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp } from './app.js';
+import * as auth from './auth.js';
 import { openDb } from './db.js';
 import { fetchPage } from './fetch-page.js';
 
@@ -19,7 +20,7 @@ if (!existsSync(configPath)) {
   process.exit(1);
 }
 mkdirSync(join(root, 'data'), { recursive: true });
-const app = await createApp({ db: openDb(dbPath), config: JSON.parse(readFileSync(configPath, 'utf8')), fetchPage });
+const app = await createApp({ db: openDb(dbPath), config: JSON.parse(readFileSync(configPath, 'utf8')), auth, limiter: auth.makeLimiter(), fetchPage });
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
 const SAFE = {

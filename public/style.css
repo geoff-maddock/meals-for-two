@@ -85,6 +85,7 @@ button.title:hover { text-decoration: underline; }
 .card .foot { margin-top: auto; padding-top: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .why { font-size: .9375rem; }
 .facts { font-size: .875rem; color: var(--soft); display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.lead.guest { margin-top: 0; }
 .lead-row { margin-bottom: 20px; }
 section + section { margin-top: 28px; }
 section > h2 { margin-bottom: 10px; }

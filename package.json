@@ -8,6 +8,8 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "setup": "node scripts/setup.js",
+    "build": "node scripts/build.js",
+    "online": "node scripts/online.js",
     "start": "node src/server.js",
     "test": "node --test 'tests/*.test.js'"
   }

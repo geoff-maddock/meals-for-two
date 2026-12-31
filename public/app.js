@@ -20,7 +20,16 @@ function h(tag, props = {}, ...children) {
   return el;
 }
 
+// The GitHub Pages version has no server, so the same app runs in the browser instead.
+const hosted = 'hosted' in document.documentElement.dataset ? await import('./src/hosted.js').then((m) => m.start()) : null;
+
 async function api(method, path, body) {
+  if (hosted) {
+    const { status, data } = await hosted.request(method, `/api/${path}`, body);
+    if (status === 401 && state.user && path !== 'login') { state.user = null; drawTop(); }
+    if (status >= 400) throw new Error(data.error ?? 'Something went wrong. Try again.');
+    return data;
+  }
   let res;
   try {
     res = await fetch(`/api/${path}`, { method, headers: method === 'GET' ? {} : { 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) });
@@ -85,14 +94,14 @@ function signIn() {
   sheet('Sign in to make changes', (close) => {
     const password = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', autocapitalize: 'none', required: true, autofocus: true });
     return form(async () => {
-      state.user = (await api('POST', 'login', { password: password.value })).user;
+      ({ user: state.user, users: state.users } = { users: state.users, ...await api('POST', 'login', { password: password.value }) });
       close(); drawTop(); await draw(); toast(`Hi, ${state.user.name}`);
     }, field('Your password', password), h('button', { type: 'submit', class: 'btn main' }, 'Sign in'));
   });
 }
 
 function drawTop() {
-  $('top').replaceChildren(h('span', { class: 'name' }, h('img', { src: '/icon.svg', alt: '' }), 'Meals for Two'),
+  $('top').replaceChildren(h('span', { class: 'name' }, h('img', { src: 'icon.svg', alt: '' }), 'Meals for Two'),
     state.user ? h('span', { class: `stem p${who(state.user)}` }, state.user.name) : null,
     state.user ? h('button', { onclick: async () => { await api('POST', 'logout').catch(() => {}); state.user = null; drawTop(); draw(); } }, 'Sign out') : h('button', { onclick: signIn }, 'Sign in'));
   for (const n of [...$('top').childNodes]) if (n.nodeType === 3 && n.data === 'null') n.remove();
@@ -313,11 +322,12 @@ function addLinks() {
       if (!urls.length) throw new Error('Paste at least one link that starts with https://.');
       if (urls.length > 10) throw new Error('Add up to 10 links at a time.');
       const list = h('ul', { class: 'list' }), rows = urls.map((url) => {
-        const text = h('span', { class: 'txt' }, new URL(url).hostname.replace(/^www\./, ''), h('small', {}, 'Reading…'));
+        const text = h('span', { class: 'txt' }, new URL(url).hostname.replace(/^www\./, ''), h('small', {}, hosted ? 'Reading. This can take a minute…' : 'Reading…'));
         const li = h('li', {}, h('span', { class: 'what' }, text));
         list.append(li);
         return { url, li, say: (title, detail, action) => { text.replaceChildren(title, h('small', {}, detail)); if (action) li.append(action); } };
       });
+      if (hosted) hosted.warm(urls);
       const done = btn('Done', close, 'main');
       paint(h('div', { role: 'status' }, list), h('div', { class: 'row' }, done));
       for (const { url, say } of rows) {
@@ -359,7 +369,7 @@ async function drawRecipes() {
   const newest = (r) => mode().map((u) => r.liked[u.id]).sort().at(-1);
   const tabs = h('div', { class: 'row fans', role: 'group', 'aria-label': 'Show' });
   const fill = () => {
-    tabs.replaceChildren(...[['all', 'All recipes'], ...state.users.map((u) => [u.id, `${u.name}’s favorites`]), ['both', 'Both of you']].map(([id, label]) => {
+    if (state.users.length) tabs.replaceChildren(...[['all', 'All recipes'], ...state.users.map((u) => [u.id, `${u.name}’s favorites`]), ['both', 'Both of you']].map(([id, label]) => {
       const n = id === 'all' ? state.recipes.length : state.recipes.filter((r) => (id === 'both' ? fans(r).length === state.users.length : r.liked[id])).length;
       return h('button', { class: `btn small ${state.fans === id ? 'chosen' : ''}`, 'aria-pressed': String(state.fans === id), onclick: () => { state.fans = id; fill(); } }, `${label} (${n})`);
     }));
@@ -478,6 +488,7 @@ async function draw(stay) {
     const view = await VIEWS[tab]();
     if (mine !== turn) return; // a newer screen has already been asked for
     const y = scrollY, focused = document.activeElement?.closest?.('main') && document.activeElement.getAttribute('aria-label');
+    if (hosted && !state.user) view.unshift(h('p', { class: 'lead guest' }, 'These are the starter recipes. Sign in to see your own week, pantry and shopping list.'));
     $('main').replaceChildren(...view.flat(9).filter((v) => v instanceof Node));
     document.title = `${TABS.find(([id]) => id === tab)[1]} · Meals for Two`;
     scrollTo(0, stay ? y : 0);
