@@ -1,0 +1,17 @@
+{
+ "repo": "geoff-maddock/meals-for-two-data",
+ "locks": [
+  {
+   "salt": "iRF1f+xMuFsbkaX5UFx5Tg==",
+   "iv": "xIgSB4DgKkBcIzzm",
+   "rounds": 1000000,
+   "data": "XggoQcUSGD3y9FdRTa4zLTQ2QX72m446sQydEBwq5kvjb3hwnGNfAclenFizlEtOgJ1lt5UEurrZfV9u+I3WwMowOy/WbbDjV3k0t10yRp6oNL84voKt2hCKWbEC2/GU1RH5p+3klZR5S/VWz/Y3jjx0YmaM1s9PUdtDRh0ad7w40ceHWA=="
+  },
+  {
+   "salt": "slQbAZTAgl+FyhYcxFJT6Q==",
+   "iv": "MRzF7AByYKMff415",
+   "rounds": 1000000,
+   "data": "tfFozgkiLAgkPxvzqdzFMOcTim1HDX1UdN+4UmrG9xWv6XqNAvTVOZQzogzosLd1LRTqn4hgcWHCO01gSK//37AwSRZPgPksgKOJYFFqJOpI7JYLH+zinHO7qghQCw2hjgO16xq6WE7E0BJP7LJJIl1vk4xURoH98mu1VAJyL8hQjZI6fQ=="
+  }
+ ]
+}
