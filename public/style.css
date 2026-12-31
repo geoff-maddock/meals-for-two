@@ -44,7 +44,7 @@ a.btn { display: inline-flex; align-items: center; color: inherit; text-decorati
 .btn.bad { color: var(--bad); }
 .btn[disabled] { opacity: .55; cursor: default; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.weeknav { display: flex; align-items: center; gap: 4px; }
+.weeknav { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .weeknav .btn { padding: 9px 14px; }
 .empty { background: var(--leaf-soft); border-radius: var(--r); padding: 20px; display: grid; gap: 12px; justify-items: start; }
 
@@ -148,6 +148,22 @@ dialog::backdrop { background: #0a130ebf; }
 .sheet details > * + * { margin-top: 12px; }
 .sheet ul.plain { padding-left: 18px; display: grid; gap: 4px; } .sheet ol { padding-left: 22px; display: grid; gap: 10px; max-width: 62ch; }
 .grid2 { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+.people { display: grid; gap: 28px; margin-top: 16px; }
+.people > section, .people > section + section { margin-top: 0; }
+.between { justify-content: space-between; min-height: 44px; }
+.between h2 { margin: 0; }
+.also { display: flex; gap: 4px; }
+.meters { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 12px; }
+.meters li { display: grid; grid-template-columns: 1fr auto auto; gap: 2px 10px; align-items: baseline; }
+.meters b:last-child { grid-column: 2 / -1; }
+.meters progress { grid-column: 1 / -1; width: 100%; height: 8px; accent-color: var(--act); }
+.tip { background: var(--leaf-soft); border-radius: var(--r); padding: 14px; margin: 12px 0; display: grid; gap: 10px; }
+.tip h3, .tip p { margin: 0; }
+.link { color: var(--act); font-weight: 600; }
+.people table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+.people th, .people td { padding: 8px 4px; text-align: right; border-bottom: 1px solid var(--line); }
+.people th:first-child { text-align: left; }
+.people .part td, .people .part small { color: var(--soft); font-weight: 400; }
 .nut { display: grid; grid-template-columns: repeat(5, 1fr); background: var(--card); border: 1px solid var(--line); border-radius: var(--r); text-align: center; }
 .nut div { padding: 10px 2px; font-size: .8125rem; color: var(--soft); } .nut b { display: block; font-size: 1.125rem; color: var(--ink); font-variant-numeric: tabular-nums; }
 .error { color: var(--bad); font-weight: 600; }
@@ -168,6 +184,7 @@ dialog::backdrop { background: #0a130ebf; }
   .slots { grid-template-columns: repeat(3, 1fr); gap: 12px; }
   .slot:has(.meal) { grid-column: auto; }
   .day.today .date b::after { content: "Today"; display: block; font-size: .875rem; }
+  .people { grid-template-columns: 1fr 1fr; gap: 40px; align-items: start; }
   .day .totals { grid-column: 2; }
   .cell { min-height: 112px; padding: 8px; }
   .bar { padding: 2px 6px; } .bar span { display: block; } .dish { display: block; font-size: .8125rem; }

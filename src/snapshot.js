@@ -1,7 +1,7 @@
 // The whole household as plain JSON, one row per line, so each save is a readable change in the data repository.
-const TABLES = ['recipes', 'ratings', 'plan', 'eaten', 'pantry', 'shop_extra', 'shop_state', 'ideas', 'avoid', 'busy', 'activity'];
+const TABLES = ['recipes', 'ratings', 'plan', 'eaten', 'pantry', 'shop_extra', 'shop_state', 'ideas', 'avoid', 'busy', 'goals', 'activity'];
 
-export const VERSION = 2; // raise this when an older open page could lose something by saving
+export const VERSION = 3; // raise this when an older open page could lose something by saving
 
 export async function dump(db, people) {
   const parts = [];

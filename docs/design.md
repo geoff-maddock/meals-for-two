@@ -12,6 +12,7 @@
 - **The shopping list is worked out, not stored.** Only ticks and extra items are saved, so changing the plan changes the list.
 - **The pantry tracks whether you have something, not how much.** Exact stock is too much work to keep up. The "Already have" section shows the week's amounts so you can check.
 - **Photos are shrunk in the browser and stored outside the main data**, in `data/photos/` or the data repository's `photos/`. Only signed-in people see them.
+- **Nutrition tips look at full days only**, and count the rest of the plan as eaten, so the tips arrive in time to shop. Goals: 28 g fiber (FDA), 400 g fruit and vegetables a day (WHO), fish twice a week (American Heart Association). Protein starts at the FDA's 50 g and each person can change it. See `src/nutrition.js`.
 - **Zero servings means leftovers.** The meal counts toward nutrition and adds nothing to the shopping list.
 - **Plans on the calendar are only shown to signed-in people**, since they say when nobody is home.
 - **Each build goes in its own folder**, so a browser never mixes files from two versions.

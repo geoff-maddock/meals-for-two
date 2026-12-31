@@ -31,7 +31,7 @@ test('guests can look but every change needs a login', async () => {
   const { guest } = await open();
   for (const path of ['/api/me', '/api/recipes', `/api/week?start=${START}`, `/api/shopping?start=${START}`, '/api/pantry', `/api/ideas?start=${START}`]) assert.equal((await guest('GET', path)).status, 200, path);
   for (const [method, path] of [['POST', '/api/recipes'], ['PUT', '/api/recipes/1'], ['DELETE', '/api/recipes/1'], ['PUT', '/api/recipes/1/rating'], ['PUT', '/api/recipes/1/photo'], ['GET', `/api/photo/${'a'.repeat(24)}`], ['POST', '/api/import'], ['POST', '/api/estimate'],
-    ['POST', '/api/plan'], ['PATCH', '/api/plan/1'], ['POST', '/api/busy'], ['PUT', '/api/busy/1'], ['DELETE', '/api/busy/1'], ['POST', '/api/eaten/all'], ['DELETE', '/api/plan/1'], ['POST', '/api/eaten'], ['DELETE', '/api/eaten/1'], ['POST', '/api/ideas/shuffle'], ['POST', '/api/ideas/link'], ['DELETE', '/api/ideas/link'], ['PUT', '/api/avoid'],
+    ['POST', '/api/plan'], ['PATCH', '/api/plan/1'], ['POST', '/api/busy'], ['PUT', '/api/busy/1'], ['DELETE', '/api/busy/1'], ['POST', '/api/eaten/all'], ['PUT', '/api/goals'], ['GET', '/api/nutrition'], ['DELETE', '/api/plan/1'], ['POST', '/api/eaten'], ['DELETE', '/api/eaten/1'], ['POST', '/api/ideas/shuffle'], ['POST', '/api/ideas/link'], ['DELETE', '/api/ideas/link'], ['PUT', '/api/avoid'],
     ['POST', '/api/shopping'], ['PATCH', '/api/shopping/1'], ['DELETE', '/api/shopping/1'], ['PUT', '/api/shopping/state'], ['POST', '/api/shopping/finish'], ['POST', '/api/pantry'], ['PATCH', '/api/pantry'],
     ['DELETE', '/api/pantry'], ['GET', '/api/activity']]) assert.equal((await guest(method, path)).status, 401, `${method} ${path}`);
 });
@@ -307,4 +307,14 @@ test('a meal of several dishes can be marked in one go', async () => {
   for (const recipeId of [1, 2]) planIds.push((await alex('POST', '/api/plan', { date: START, slot: 'dinner', recipeId })).id);
   await alex('POST', '/api/eaten/all', { planIds, kind: 'ate' });
   assert.deepEqual((await alex('GET', `/api/week?start=${START}`)).eaten.map((e) => [e.planId, e.kind]), planIds.map((id) => [id, 'ate']));
+});
+
+test('nutrition is per person, with goals each person sets for themselves', async () => {
+  const { alex, sam } = await open();
+  for (const slot of ['breakfast', 'lunch', 'dinner']) await alex('POST', '/api/plan', { date: START, slot, recipeId: 1 });
+  await alex('PUT', '/api/goals', { protein: 110, fiber: 30 });
+  await alex('POST', '/api/busy', { kind: 'out', first: START, last: START, slots: ['dinner'], who: ['p2'] });
+  const { people } = await sam('GET', `/api/nutrition?start=${START}`);
+  assert.deepEqual(people.map((p) => [p.goals.protein, p.goals.own, p.counted]), [[110, true, 1], [50, false, 0]]);
+  assert.equal((await alex('PUT', '/api/goals', { protein: 5, fiber: 30 })).status, 400);
 });

@@ -211,7 +211,7 @@ async function drawWeek() {
     return each.length ? [u, Object.fromEntries(NUTRIENTS.map(([n]) => [n, Math.round(each.reduce((s, t) => s + t[n], 0) / each.length)])), each.length, unknown] : null;
   }).filter(Boolean);
 
-  return [weekHead('The week', h('a', { class: 'btn', href: '#calendar' }, 'Calendar')),
+  return [weekHead('The week', h('div', { class: 'also' }, h('a', { class: 'btn', href: '#calendar' }, 'Calendar'), h('a', { class: 'btn', href: '#nutrition' }, 'Nutrition'))),
     !plan.length && h('div', { class: 'empty' }, h('h2', {}, 'Nothing planned yet'), h('p', {}, 'Start from this week’s ideas, or add meals to the days below.'), h('a', { class: 'btn main', href: '#ideas' }, 'See ideas')),
     averages.length > 0 && h('p', { class: 'totals averages' }, averages.map(([u, t, n, unknown]) => h('span', { class: `stem p${who(u)}` }, `${u.name}, daily average over ${n} day${n > 1 ? 's' : ''}: ${line(t)}${unknown ? ', not counting meals without calories' : ''}`))),
     h('div', {}, days.map((d) => h('div', { class: `day ${d === today ? 'today' : ''}` },
@@ -358,6 +358,49 @@ async function drawCalendar() {
     })),
     state.user && h('section', {}, h('h2', {}, 'Coming up'), ahead.length ? h('ul', { class: 'list' }, ahead.map((b) => h('li', {}, h('span', { class: 'what' }, h('span', { class: 'txt' }, b.title, h('small', {}, `${span(b)}, ${mealsOf(b)}. ${names(b.who)}`))), btn('Edit', () => editBusy(b), 'quiet small', { 'aria-label': `Edit ${b.title}` })))) : h('p', { class: 'soft' }, 'No reservations, trips or other plans yet. Tap a date to add one.')),
     !state.user && h('p', { class: 'soft' }, 'Sign in to see and add plans.')];
+}
+
+// Each person's week of nutrition, from what they marked plus the rest of the plan
+const one = (n) => n.toLocaleString(undefined, { maximumFractionDigits: 1 });
+const NEEDS = { protein: ['Protein', (n) => `${one(n)} g`], fiber: ['Fiber', (n) => `${one(n)} g`], produce: ['Fruit and vegetables', (n) => `${one(n)} portion${n === 1 ? '' : 's'}`], fish: ['Fish', (n) => `${n} meal${n === 1 ? '' : 's'}`] };
+
+function editGoals(goals) {
+  sheet('Your daily goals', (close) => {
+    const protein = h('input', { type: 'number', min: 10, max: 400, required: true, value: goals.protein, inputmode: 'numeric' }), fiber = h('input', { type: 'number', min: 5, max: 100, required: true, value: goals.fiber, inputmode: 'numeric' });
+    return form(async () => { await api('PUT', 'goals', { protein: protein.value, fiber: fiber.value }); close(); toast('Saved'); await draw(true); },
+      h('div', { class: 'grid2' }, field('Protein (g)', protein), field('Fiber (g)', fiber)),
+      h('p', { class: 'small soft' }, 'Current US guidelines suggest 1.2 to 1.6 g of protein a day per kilogram you weigh, which is about 0.5 to 0.7 g per pound. The usual fiber goal is 28 g.'),
+      h('button', { type: 'submit', class: 'btn main' }, 'Save'));
+  });
+}
+
+async function drawNutrition() {
+  const back = h('a', { class: 'btn', href: '#week' }, 'Week');
+  if (!state.user) return [weekHead('Nutrition', back), h('p', { class: 'soft' }, 'Sign in to see your nutrition.')];
+  const { people, enough } = await api('GET', `nutrition?start=${state.start}`);
+  const meter = (label, value, goal, text) => h('li', {}, h('span', {}, label), h('b', { class: 'num' }, value === null ? '–' : text(value)), goal && h('span', { class: 'small soft num' }, `goal ${text(goal)}`),
+    goal && value !== null && h('progress', { max: goal, value: Math.min(value, goal), 'aria-label': `${label}, ${text(value)} of ${text(goal)}` }));
+  const addOn = (need, a, mine) => h('li', {}, h('span', { class: 'what' }, h('span', { class: 'txt' }, a.label, h('small', {}, `adds about ${NEEDS[need][1](a.amount)}`))),
+    a.status === 'home' ? h('span', { class: 'small soft' }, 'You have this') : a.status === 'list' ? h('span', { class: 'small soft' }, 'On your list')
+      : mine && btn('Add to list', () => edit(() => api('POST', 'shopping', { name: a.name }), 'On the shopping list'), 'quiet small', { 'aria-label': `Add ${a.name} to the shopping list` }));
+  const tip = (t, mine) => h('div', { class: 'tip' }, h('h3', {}, t.need === 'fish' ? 'Not much fish this week' : `${NEEDS[t.need][0]} ${t.need === 'produce' ? 'are' : 'is'} low`),
+    h('p', {}, t.need === 'fish' ? `${t.average ? 'One meal' : 'No meals'} with fish, and the goal is two.` : `About ${NEEDS[t.need][1](t.short)} a day short. ${show(t.lowest.date, { weekday: 'long' })} is lowest, at ${NEEDS[t.need][1](t.lowest.amount)}.`),
+    t.add.length > 0 && h('ul', { class: 'list' }, t.add.map((a) => addOn(t.need, a, mine))),
+    t.recipe && h('p', { class: 'row' }, h('span', {}, `${t.add.length ? 'Or cook' : 'Try'} `, h('a', { class: 'link', href: '#nutrition', onclick: (e) => { e.preventDefault(); openRecipe(t.recipe.id); } }, t.recipe.title), t.need === 'fish' ? '.' : `, with ${NEEDS[t.need][1](t.recipe.amount)} a serving.`), btn('Plan it', () => pickMeal(null, 'dinner', t.recipe.id), 'small')));
+  const order = [...people].sort((a, b) => (b.user === state.user.id) - (a.user === state.user.id));
+  return [weekHead('Nutrition', back),
+    h('p', { class: 'soft' }, 'This counts what each of you marked, and assumes you’ll eat one serving of everything else on the plan. The numbers are estimates.'),
+    h('div', { class: 'people' }, order.map((p) => {
+      const u = state.users.find((x) => x.id === p.user), mine = p.user === state.user.id, { average: a, goals: g } = p;
+      return h('section', {}, h('div', { class: 'row between' }, h('h2', {}, h('span', { class: `stem p${who(u)}` }, u.name)), mine && btn('Change goals', () => editGoals(g), 'quiet small')),
+        h('ul', { class: 'meters' }, meter('Calories', a.kcal, null, (n) => n.toLocaleString()), meter('Protein', a.protein, g.protein, NEEDS.protein[1]), meter('Fiber', a.fiber, g.fiber, NEEDS.fiber[1]), meter('Fruit and vegetables', a.produce, g.produce, NEEDS.produce[1]), meter('Fish this week', p.fish, g.fish, NEEDS.fish[1])),
+        h('p', { class: 'small soft' }, p.counted ? `Daily average over ${p.counted} full day${p.counted > 1 ? 's' : ''}.${p.detailed < p.counted ? ' Fiber, fruit and vegetables leave out days with meals typed in by hand.' : ''}` : 'No full days yet. A day counts once breakfast, lunch and dinner are planned or marked.'),
+        mine && !g.own && h('p', { class: 'small soft' }, 'The protein goal is a general minimum. Set your own to match your weight.'),
+        p.tips.map((t) => tip(t, mine)),
+        !p.tips.length && p.counted > 0 && h('p', { class: 'tip good' }, p.detailed >= enough ? 'Nothing looks low this week.' : `Tips appear once ${enough} full days are planned or marked.`),
+        h('details', {}, h('summary', {}, 'Day by day'), h('table', {}, h('thead', {}, h('tr', {}, ['Day', 'kcal', 'Protein', 'Fiber', 'Fruit, veg'].map((x) => h('th', { scope: 'col' }, x)))),
+          h('tbody', {}, p.days.map((d) => h('tr', { class: d.full ? '' : 'part' }, h('th', { scope: 'row' }, show(d.date, { weekday: 'short' }), !d.full && h('small', {}, ' partial')), [d.kcal.toLocaleString(), `${d.protein} g`, `${d.fiber} g`, one(d.produce)].map((x) => h('td', { class: 'num' }, x))))))));
+    }))];
 }
 
 const counts = (items) => Object.fromEntries(['need', 'bought', 'have'].map((s) => [s, items.filter((i) => i.status === s).length]));
@@ -646,12 +689,12 @@ async function drawPantry() {
     h('div', { class: 'shop' }, PLACES.map(([id, label]) => { const rows = items.filter((p) => p.place === id); return rows.length > 0 && h('section', {}, h('h2', {}, label), h('ul', { class: 'list' }, rows.map(row))); }))];
 }
 
-const VIEWS = { week: drawWeek, calendar: drawCalendar, ideas: drawIdeas, recipes: drawRecipes, shopping: drawShopping, pantry: drawPantry };
+const VIEWS = { week: drawWeek, calendar: drawCalendar, nutrition: drawNutrition, ideas: drawIdeas, recipes: drawRecipes, shopping: drawShopping, pantry: drawPantry };
 const current = () => (VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'week');
 let turn = 0;
 async function draw(stay) {
   const mine = ++turn, tab = current();
-  $('tabs').replaceChildren(...TABS.map(([id, label]) => h('a', { href: `#${id}`, 'aria-current': id === (tab === 'calendar' ? 'week' : tab) ? 'page' : null }, label)));
+  $('tabs').replaceChildren(...TABS.map(([id, label]) => h('a', { href: `#${id}`, 'aria-current': id === (TABS.some(([t]) => t === tab) ? tab : 'week') ? 'page' : null }, label)));
   try {
     state.recipes = (await api('GET', 'recipes')).recipes;
     const view = await VIEWS[tab]();
@@ -659,7 +702,7 @@ async function draw(stay) {
     const y = scrollY, focused = document.activeElement?.closest?.('main') && document.activeElement.getAttribute('aria-label');
     if (hosted && !state.user) view.unshift(h('p', { class: 'lead guest' }, 'These are the starter recipes. Sign in to see your own week, pantry and shopping list.'));
     $('main').replaceChildren(...view.flat(9).filter((v) => v instanceof Node));
-    document.title = `${tab === 'calendar' ? 'Calendar' : TABS.find(([id]) => id === tab)[1]} · Meals for Two`;
+    document.title = `${TABS.find(([id]) => id === tab)?.[1] ?? { calendar: 'Calendar', nutrition: 'Nutrition' }[tab]} · Meals for Two`;
     scrollTo(0, stay ? y : 0);
     if (stay && focused) [...$('main').querySelectorAll('[aria-label]')].find((e) => e.getAttribute('aria-label') === focused)?.focus({ preventScroll: true });
   } catch (e) {

@@ -7,7 +7,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 rmSync(`${root}dist`, { recursive: true, force: true });
 cpSync(`${root}public`, `${root}dist`, { recursive: true });
 mkdirSync(`${root}dist/src`);
-for (const f of ['app', 'foods', 'hosted', 'ideas', 'import', 'ingredients', 'locked-key', 'schema', 'simplify', 'snapshot', 'starters']) cpSync(`${root}src/${f}.js`, `${root}dist/src/${f}.js`);
+for (const f of ['app', 'foods', 'hosted', 'ideas', 'import', 'ingredients', 'locked-key', 'nutrition', 'schema', 'simplify', 'snapshot', 'starters']) cpSync(`${root}src/${f}.js`, `${root}dist/src/${f}.js`);
 cpSync(`${root}vendor`, `${root}dist/vendor`, { recursive: true });
 // Each version gets its own folder, so a browser never mixes old and new files.
 const hash = createHash('sha256');

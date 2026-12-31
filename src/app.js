@@ -1,5 +1,6 @@
 // The whole API as one function from Request to Response, with storage and page fetching passed in.
 import { AISLES, NUTRIENTS } from './foods.js';
+import { ENOUGH, GOALS, tipsFor, weekFor } from './nutrition.js';
 import { combine, estimateNutrition, itemKey, parseIngredient } from './ingredients.js';
 import { fromHtml, fromText } from './import.js';
 import { simplify } from './simplify.js';
@@ -141,6 +142,27 @@ export async function createApp({ db, config, auth, limiter, photos, fetchPage, 
     return { start, plan, eaten, busy: user ? await busy(start, end) : [] };
   }
 
+  async function goalsFor(id) {
+    const own = await db.get('SELECT protein, fiber FROM goals WHERE user = ?', id);
+    return { ...GOALS, ...own, own: Boolean(own) };
+  }
+  async function nutrition(start) {
+    const end = addDays(start, 6), dates = Array.from({ length: 7 }, (_, i) => addDays(start, i));
+    const plan = await planned(start, end), plans = await busy(start, end), rows = await db.all('SELECT * FROM eaten WHERE date BETWEEN ? AND ? ORDER BY id', start, end);
+    // Archived recipes still count where they were planned or eaten, but aren't suggested.
+    const all = new Map((await db.all('SELECT * FROM recipes')).map((r) => [r.id, { ingredients: JSON.parse(r.ingredients), servings: r.servings, nutrition: JSON.parse(r.nutrition ?? 'null') }]));
+    const library = await recipes(true), avoid = (await db.all('SELECT word FROM avoid')).map((a) => a.word);
+    const status = new Map();
+    for (const i of (await shopping(start)).items) if (i.id && !i.checked) status.set(i.key, 'list');
+    for (const p of await db.all('SELECT key FROM pantry WHERE low = 0')) status.set(p.key, 'home');
+    const people = [];
+    for (const u of users) {
+      const eaten = rows.filter((e) => e.user === u.id).map((e) => ({ date: e.date, slot: e.slot, planId: e.plan_id, recipeId: e.recipe_id, servings: e.servings, kind: e.kind, nutrition: JSON.parse(e.nutrition ?? 'null') }));
+      const goals = await goalsFor(u.id), week = weekFor({ dates, plan, eaten, busy: plans.filter((b) => b.who.includes(u.id)), recipes: all });
+      people.push({ user: u.id, goals, ...week, tips: tipsFor({ week, goals, recipes: library, planned: new Set(plan.map((p) => p.recipeId)), avoid, status, dislikes: (r) => Object.values(r.ratings).includes(-1) }) });
+    }
+    return { start, enough: ENOUGH, people };
+  }
   async function shopping(start) {
     const plan = await stillOn(await db.all(`SELECT p.id, p.date, p.slot, p.servings, r.servings AS makes, r.title, r.ingredients FROM plan p JOIN recipes r ON r.id = p.recipe_id
       WHERE p.date BETWEEN ? AND ? AND p.servings > 0`, start, addDays(start, 6)));
@@ -275,6 +297,11 @@ export async function createApp({ db, config, auth, limiter, photos, fetchPage, 
       return ideas(ideaWeek(query.get('start')));
     }],
 
+    ['edit GET', '/api/nutrition', ({ query }) => nutrition(monday(query.get('start')))],
+    ['edit PUT', '/api/goals', async ({ body, user }) => {
+      await db.run('INSERT INTO goals (user, protein, fiber) VALUES (?, ?, ?) ON CONFLICT (user) DO UPDATE SET protein = excluded.protein, fiber = excluded.fiber',
+        user, number(body.protein, 10, 400, 'Protein'), number(body.fiber, 5, 100, 'Fiber'));
+    }],
     ['edit GET', '/api/activity', async () => ({ activity: (await db.all('SELECT * FROM activity ORDER BY id DESC LIMIT 40')).map((a) => ({ user: a.user, text: a.text, at: a.at })) })],
     ['edit POST', '/api/recipes', async ({ body, user }) => {
       const start = body.ideaWeek ? ideaWeek(body.ideaWeek) : null;
